@@ -1,0 +1,738 @@
+diff --git a/submodules/TelegramCore/Sources/State/AccountViewTracker.swift b/submodules/TelegramCore/Sources/State/AccountViewTracker.swift
+index 22a5128..89be93d 100644
+--- a/submodules/TelegramCore/Sources/State/AccountViewTracker.swift
++++ b/submodules/TelegramCore/Sources/State/AccountViewTracker.swift
+@@ -1006,59 +1006,6 @@ public final class AccountViewTracker {
+     }
+     
+     public func updateSeenLiveLocationForMessageIds(messageIds: Set<MessageId>) {
+-        self.queue.async { [self] in
+-            var addedMessageIds: [MessageId] = []
+-            let timestamp = Int32(CFAbsoluteTimeGetCurrent())
+-            for messageId in messageIds {
+-                let messageTimestamp = self.updatedSeenLiveLocationMessageIdsAndTimestamps[messageId]
+-                if messageTimestamp == nil || messageTimestamp! < timestamp - 1 * 60 {
+-                    self.updatedSeenLiveLocationMessageIdsAndTimestamps[messageId] = timestamp
+-                    addedMessageIds.append(messageId)
+-                }
+-            }
+-            if !addedMessageIds.isEmpty {
+-                for (peerId, messageIds) in messagesIdsGroupedByPeerId(Set(addedMessageIds)) {
+-                    let disposableId = self.nextSeenLiveLocationDisposableId
+-                    self.nextSeenLiveLocationDisposableId += 1
+-                    
+-                    if let account = self.account {
+-                        let signal = (account.postbox.transaction { transaction -> Signal<Void, NoError> in
+-                            if let peer = transaction.getPeer(peerId), let inputPeer = apiInputPeer(peer) {
+-                                let request: Signal<Bool, MTRpcError>
+-                                switch inputPeer {
+-                                case .inputPeerChat, .inputPeerSelf, .inputPeerUser:
+-                                    request = account.network.request(Api.functions.messages.readMessageContents(id: messageIds.map { $0.id }))
+-                                    |> map { _ in true }
+-                                case let .inputPeerChannel(inputPeerChannelData):
+-                                    let (channelId, accessHash) = (inputPeerChannelData.channelId, inputPeerChannelData.accessHash)
+-                                    request = account.network.request(Api.functions.channels.readMessageContents(channel: .inputChannel(.init(channelId: channelId, accessHash: accessHash)), id: messageIds.map { $0.id }))
+-                                    |> map { _ in true }
+-                                default:
+-                                    return .complete()
+-                                }
+-                                
+-                                return request
+-                                |> `catch` { _ -> Signal<Bool, NoError> in
+-                                    return .single(false)
+-                                }
+-                                |> mapToSignal { _ -> Signal<Void, NoError> in
+-                                    return .complete()
+-                                }
+-                            } else {
+-                                return .complete()
+-                            }
+-                        }
+-                        |> switchToLatest)
+-                        |> afterDisposed { [weak self] in
+-                            self?.queue.async {
+-                                self?.seenLiveLocationDisposables.set(nil, forKey: disposableId)
+-                            }
+-                        }
+-                        self.seenLiveLocationDisposables.set(signal.start(), forKey: disposableId)
+-                    }
+-                }
+-            }
+-        }
+     }
+     
+     public func updatedExtendedMediaForMessageIds(messageIds: Set<MessageId>) {
+diff --git a/submodules/TelegramCore/Sources/State/Core/SyncCoreReadStateExecutors.swift b/submodules/TelegramCore/Sources/State/Core/SyncCoreReadStateExecutors.swift
+index 66539c6..ded58c7 100644
+--- a/submodules/TelegramCore/Sources/State/Core/SyncCoreReadStateExecutors.swift
++++ b/submodules/TelegramCore/Sources/State/Core/SyncCoreReadStateExecutors.swift
+@@ -131,68 +131,15 @@ private func syncCorePeerReadPush(postbox: Postbox, network: Network, peerId: Pe
+     return postbox.transaction { transaction -> (Peer?, (MessageId.Namespace, PeerReadState)?) in
+         return (transaction.getPeer(peerId), syncCoreLocalReadState(transaction: transaction, peerId: peerId))
+     }
+-    |> mapToSignal { peer, local -> Signal<SyncCoreReadStateAnswer, NoError> in
++    |> map { peer, local -> SyncCoreReadStateAnswer in
+         guard let peer else {
+-            return .single(.failed(error: syncCoreReadStatePeerNotStored))
++            return .failed(error: syncCoreReadStatePeerNotStored)
+         }
+         guard peerKeepsReadState(peer), let (namespace, readState) = local else {
+-            return .single(.pushed(content: SyncCoreReadStateAnswerBox(.nothing)))
++            return .pushed(content: SyncCoreReadStateAnswerBox(.nothing))
+         }
+         let pushed = SyncCoreReadStateAnswerBox(.pushed(namespace: namespace, state: readState))
+-        let sent: Signal<Void, SyncCoreRequestError>
+-        if peerId.namespace == Namespaces.Peer.SecretChat {
+-            // A read date of zero (nothing read yet, or a push no read accompanied) is not one the server takes
+-            // (MAX_DATE_INVALID): nothing to send, as on the old path.
+-            guard case let .indexBased(maxIncomingReadIndex, _, _, _) = readState, maxIncomingReadIndex.timestamp > 0 else {
+-                return .single(.pushed(content: pushed))
+-            }
+-            guard let inputPeer = apiInputSecretChat(peer) else {
+-                return .single(.failed(error: .transient))
+-            }
+-            sent = syncCoreReadStateRequest(network.request(Api.functions.messages.readEncryptedHistory(peer: inputPeer, maxDate: maxIncomingReadIndex.timestamp)))
+-            |> map { _ -> Void in
+-                return Void()
+-            }
+-        } else {
+-            guard case let .idBased(maxIncomingReadId, _, _, _, markedUnread) = readState else {
+-                return .single(.pushed(content: pushed))
+-            }
+-            guard let inputPeer = apiInputPeer(peer) else {
+-                return .single(.failed(error: .transient))
+-            }
+-            let read: Signal<Void, SyncCoreRequestError>
+-            switch inputPeer {
+-            case let .inputPeerChannel(inputPeerChannelData):
+-                read = syncCoreReadStateRequest(network.request(Api.functions.channels.readHistory(channel: Api.InputChannel.inputChannel(.init(channelId: inputPeerChannelData.channelId, accessHash: inputPeerChannelData.accessHash)), maxId: maxIncomingReadId)))
+-                |> map { _ -> Void in
+-                    return Void()
+-                }
+-            default:
+-                read = syncCoreReadStateRequest(network.request(Api.functions.messages.readHistory(peer: inputPeer, maxId: maxIncomingReadId)))
+-                |> map { result -> Void in
+-                    switch result {
+-                    case let .affectedMessages(affectedMessagesData):
+-                        addUpdateGroups([.updatePts(pts: affectedMessagesData.pts, ptsCount: affectedMessagesData.ptsCount)])
+-                    }
+-                    return Void()
+-                }
+-            }
+-            if markedUnread {
+-                sent = read
+-                |> mapToSignal { _ -> Signal<Void, SyncCoreRequestError> in
+-                    return syncCoreReadStateRequest(network.request(Api.functions.messages.markDialogUnread(flags: 1 << 0, parentPeer: nil, peer: .inputDialogPeer(.init(peer: inputPeer)))))
+-                    |> map { _ -> Void in
+-                        return Void()
+-                    }
+-                }
+-            } else {
+-                sent = read
+-            }
+-        }
+-        return syncCoreReadStateAnswer(sent
+-        |> map { _ -> SyncCoreReadStateAnswer in
+-            return .pushed(content: pushed)
+-        })
++        return .pushed(content: pushed)
+     }
+ }
+ 
+@@ -270,48 +217,8 @@ private func syncCorePeerReadValidation(postbox: Postbox, network: Network, acco
+     }
+ }
+ 
+-private enum SyncCoreThreadReadRequest {
+-    case discussion(Api.InputPeer)
+-    case savedHistory(Api.InputPeer, Api.InputPeer)
+-}
+-
+-/// A thread's push of `maxId`, sent once: `messages.readSavedHistory` for a monoforum (the thread is the sub-peer),
+-/// `messages.readDiscussion` otherwise (`PendingThreadReads.swift`). A chat or sub-peer that is not stored or cannot be
+-/// named is a definite answer (the old path drops it, logged).
+ private func syncCoreThreadReadPush(postbox: Postbox, network: Network, peerId: PeerId, threadId: Int64, maxId: Int32) -> Signal<SyncCoreReadStateAnswer, NoError> {
+-    return postbox.transaction { transaction -> SyncCoreThreadReadRequest? in
+-        guard let peer = transaction.getPeer(peerId), let inputPeer = apiInputPeer(peer) else {
+-            return nil
+-        }
+-        if peer.isMonoForum {
+-            guard let subPeer = transaction.getPeer(PeerId(threadId)).flatMap(apiInputPeer) else {
+-                return nil
+-            }
+-            return .savedHistory(inputPeer, subPeer)
+-        }
+-        return .discussion(inputPeer)
+-    }
+-    |> mapToSignal { request -> Signal<SyncCoreReadStateAnswer, NoError> in
+-        let sent: Signal<Void, SyncCoreRequestError>
+-        switch request {
+-        case nil:
+-            return .single(.failed(error: .definite(code: 0, description: "the chat or its sub-peer is not stored or cannot be named")))
+-        case let .discussion(inputPeer)?:
+-            sent = syncCoreReadStateRequest(network.request(Api.functions.messages.readDiscussion(peer: inputPeer, msgId: Int32(clamping: threadId), readMaxId: maxId)))
+-            |> map { _ -> Void in
+-                return Void()
+-            }
+-        case let .savedHistory(inputPeer, subPeer)?:
+-            sent = syncCoreReadStateRequest(network.request(Api.functions.messages.readSavedHistory(parentPeer: inputPeer, peer: subPeer, maxId: maxId)))
+-            |> map { _ -> Void in
+-                return Void()
+-            }
+-        }
+-        return syncCoreReadStateAnswer(sent
+-        |> map { _ -> SyncCoreReadStateAnswer in
+-            return .pushed(content: SyncCoreReadStateAnswerBox(.threadPushed(maxId: maxId)))
+-        })
+-    }
++    return .single(.pushed(content: SyncCoreReadStateAnswerBox(.threadPushed(maxId: maxId))))
+ }
+ 
+ /// The thread's queued read mark (`PreferencesKeys.pendingThreadReads`), nil when none is queued.
+diff --git a/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift b/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
+index b05d265..bbff649 100644
+--- a/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
++++ b/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
+@@ -223,154 +223,52 @@ func managedReadReactionOrPollVoteActions(postbox: Postbox, network: Network, st
+ }
+ 
+ private func synchronizeConsumeMessageContents(transaction: Transaction, postbox: Postbox, network: Network, stateManager: AccountStateManager, id: MessageId) -> Signal<Void, NoError> {
+-    if id.peerId.namespace == Namespaces.Peer.CloudUser || id.peerId.namespace == Namespaces.Peer.CloudGroup {
+-        return requestRetryingTransientErrors(network.request(Api.functions.messages.readMessageContents(id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "messages.readMessageContents" })
+-            |> map(Optional.init)
+-            |> `catch` { _ -> Signal<Api.messages.AffectedMessages?, NoError> in
+-                return .single(nil)
+-            }
+-            |> mapToSignal { result -> Signal<Void, NoError> in
+-                if let result = result {
+-                    switch result {
+-                        case let .affectedMessages(affectedMessagesData):
+-                            let (pts, ptsCount) = (affectedMessagesData.pts, affectedMessagesData.ptsCount)
+-                            stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
+-                    }
+-                }
+-                return postbox.transaction { transaction -> Void in
+-                    acknowledgeMessageCounterRead(transaction: transaction, id: id)
+-                    transaction.setPendingMessageAction(type: .consumeUnseenPersonalMessage, id: id, action: nil)
+-                    transaction.updateMessage(id, update: { currentMessage in
+-                        var storeForwardInfo: StoreMessageForwardInfo?
+-                        if let forwardInfo = currentMessage.forwardInfo {
+-                            storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
+-                        }
+-                        var attributes = currentMessage.attributes
+-                        loop: for j in 0 ..< attributes.count {
+-                            if let attribute = attributes[j] as? ConsumablePersonalMentionMessageAttribute, !attribute.consumed {
+-                                attributes[j] = ConsumablePersonalMentionMessageAttribute(consumed: true, pending: false)
+-                                break loop
+-                            }
+-                        }
+-                        let updatedTags = currentMessage.tags
+-                        return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
+-                    })
++    return postbox.transaction { transaction -> Void in
++        acknowledgeMessageCounterRead(transaction: transaction, id: id)
++        transaction.setPendingMessageAction(type: .consumeUnseenPersonalMessage, id: id, action: nil)
++        transaction.updateMessage(id, update: { currentMessage in
++            var storeForwardInfo: StoreMessageForwardInfo?
++            if let forwardInfo = currentMessage.forwardInfo {
++                storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
++            }
++            var attributes = currentMessage.attributes
++            loop: for j in 0 ..< attributes.count {
++                if let attribute = attributes[j] as? ConsumablePersonalMentionMessageAttribute, !attribute.consumed {
++                    attributes[j] = ConsumablePersonalMentionMessageAttribute(consumed: true, pending: false)
++                    break loop
+                 }
+             }
+-    } else if id.peerId.namespace == Namespaces.Peer.CloudChannel {
+-        if let peer = transaction.getPeer(id.peerId), let inputChannel = apiInputChannel(peer) {
+-            return requestRetryingTransientErrors(network.request(Api.functions.channels.readMessageContents(channel: inputChannel, id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "channels.readMessageContents" })
+-                |> `catch` { _ -> Signal<Api.Bool, NoError> in
+-                    return .single(.boolFalse)
+-                } |> mapToSignal { result -> Signal<Void, NoError> in
+-                    return postbox.transaction { transaction -> Void in
+-                        acknowledgeMessageCounterRead(transaction: transaction, id: id)
+-                        transaction.setPendingMessageAction(type: .consumeUnseenPersonalMessage, id: id, action: nil)
+-                        transaction.updateMessage(id, update: { currentMessage in
+-                            var storeForwardInfo: StoreMessageForwardInfo?
+-                            if let forwardInfo = currentMessage.forwardInfo {
+-                                storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
+-                            }
+-                            var attributes = currentMessage.attributes
+-                            loop: for j in 0 ..< attributes.count {
+-                                if let attribute = attributes[j] as? ConsumablePersonalMentionMessageAttribute, !attribute.consumed {
+-                                    attributes[j] = ConsumablePersonalMentionMessageAttribute(consumed: true, pending: false)
+-                                    break loop
+-                                }
+-                            }
+-                            let updatedTags = currentMessage.tags
+-                            return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
+-                        })
+-                    }
+-                }
+-        } else {
+-            return .complete()
+-        }
+-    } else {
+-        return .complete()
++            let updatedTags = currentMessage.tags
++            return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
++        })
+     }
+ }
+ 
+ private func synchronizeReadMessageReactionsOrPollVotes(transaction: Transaction, postbox: Postbox, network: Network, stateManager: AccountStateManager, id: MessageId) -> Signal<Void, NoError> {
+-    if id.peerId.namespace == Namespaces.Peer.CloudUser || id.peerId.namespace == Namespaces.Peer.CloudGroup {
+-        return requestRetryingTransientErrors(network.request(Api.functions.messages.readMessageContents(id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "messages.readMessageContents" })
+-        |> map(Optional.init)
+-        |> `catch` { _ -> Signal<Api.messages.AffectedMessages?, NoError> in
+-            return .single(nil)
+-        }
+-        |> mapToSignal { result -> Signal<Void, NoError> in
+-            if let result = result {
+-                switch result {
+-                    case let .affectedMessages(affectedMessagesData):
+-                        let (pts, ptsCount) = (affectedMessagesData.pts, affectedMessagesData.ptsCount)
+-                        stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
++    return postbox.transaction { transaction -> Void in
++        acknowledgeMessageCounterRead(transaction: transaction, id: id)
++        transaction.setPendingMessageAction(type: .readReactionOrPollVote, id: id, action: nil)
++        transaction.updateMessage(id, update: { currentMessage in
++            var storeForwardInfo: StoreMessageForwardInfo?
++            if let forwardInfo = currentMessage.forwardInfo {
++                storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
++            }
++            var attributes = currentMessage.attributes
++            loop: for j in 0 ..< attributes.count {
++                if let attribute = attributes[j] as? ReactionsMessageAttribute, attribute.hasUnseen {
++                    attributes[j] = attribute.withAllSeen()
++                    break loop
+                 }
+             }
+-            return postbox.transaction { transaction -> Void in
+-                acknowledgeMessageCounterRead(transaction: transaction, id: id)
+-                transaction.setPendingMessageAction(type: .readReactionOrPollVote, id: id, action: nil)
+-                transaction.updateMessage(id, update: { currentMessage in
+-                    var storeForwardInfo: StoreMessageForwardInfo?
+-                    if let forwardInfo = currentMessage.forwardInfo {
+-                        storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
+-                    }
+-                    var attributes = currentMessage.attributes
+-                    loop: for j in 0 ..< attributes.count {
+-                        if let attribute = attributes[j] as? ReactionsMessageAttribute, attribute.hasUnseen {
+-                            attributes[j] = attribute.withAllSeen()
+-                            break loop
+-                        }
+-                    }
+-                    var media = currentMessage.media
+-                    loop: for j in 0 ..< media.count {
+-                        if let poll = media[j] as? TelegramMediaPoll {
+-                            media[j] = poll.withoutUnreadResults()
+-                        }
+-                    }
+-                    
+-                    let updatedTags = currentMessage.tags
+-                    return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: media))
+-                })
+-            }
+-        }
+-    } else if id.peerId.namespace == Namespaces.Peer.CloudChannel {
+-        if let peer = transaction.getPeer(id.peerId), let inputChannel = apiInputChannel(peer) {
+-            return requestRetryingTransientErrors(network.request(Api.functions.channels.readMessageContents(channel: inputChannel, id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "channels.readMessageContents" })
+-            |> `catch` { _ -> Signal<Api.Bool, NoError> in
+-                return .single(.boolFalse)
+-            }
+-            |> mapToSignal { result -> Signal<Void, NoError> in
+-                return postbox.transaction { transaction -> Void in
+-                    acknowledgeMessageCounterRead(transaction: transaction, id: id)
+-                    transaction.setPendingMessageAction(type: .readReactionOrPollVote, id: id, action: nil)
+-                    transaction.updateMessage(id, update: { currentMessage in
+-                        var storeForwardInfo: StoreMessageForwardInfo?
+-                        if let forwardInfo = currentMessage.forwardInfo {
+-                            storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
+-                        }
+-                        var attributes = currentMessage.attributes
+-                        loop: for j in 0 ..< attributes.count {
+-                            if let attribute = attributes[j] as? ReactionsMessageAttribute, attribute.hasUnseen {
+-                                attributes[j] = attribute.withAllSeen()
+-                                break loop
+-                            }
+-                        }
+-                        var media = currentMessage.media
+-                        loop: for j in 0 ..< media.count {
+-                            if let poll = media[j] as? TelegramMediaPoll {
+-                                media[j] = poll.withoutUnreadResults()
+-                            }
+-                        }
+-                        let updatedTags = currentMessage.tags
+-                        return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: media))
+-                    })
++            var media = currentMessage.media
++            loop: for j in 0 ..< media.count {
++                if let poll = media[j] as? TelegramMediaPoll {
++                    media[j] = poll.withoutUnreadResults()
+                 }
+             }
+-        } else {
+-            return .complete()
+-        }
+-    } else {
+-        return .complete()
++            let updatedTags = currentMessage.tags
++            return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: media))
++        })
+     }
+ }
+ 
+diff --git a/submodules/TelegramCore/Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift b/submodules/TelegramCore/Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift
+index 8709b8c..1709d22 100644
+--- a/submodules/TelegramCore/Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift
++++ b/submodules/TelegramCore/Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift
+@@ -130,36 +130,5 @@ func managedSynchronizeConsumeMessageContentOperations(postbox: Postbox, network
+ }
+ 
+ private func synchronizeConsumeMessageContents(transaction: Transaction, network: Network, stateManager: AccountStateManager, peerId: PeerId, operation: SynchronizeConsumeMessageContentsOperation, once: SyncCoreOutboxAttempt? = nil) -> Signal<Void, NoError> {
+-    if peerId.namespace == Namespaces.Peer.CloudUser || peerId.namespace == Namespaces.Peer.CloudGroup {
+-        return requestRetryingTransientErrors(network.request(Api.functions.messages.readMessageContents(id: operation.messageIds.map { $0.id })), once: once, logTag: "SynchronizeConsumeMessageContents", describe: { "messages.readMessageContents" })
+-        |> map(Optional.init)
+-        |> `catch` { _ -> Signal<Api.messages.AffectedMessages?, NoError> in
+-            return .single(nil)
+-        }
+-        |> mapToSignal { result -> Signal<Void, NoError> in
+-            if let result = result {
+-                switch result {
+-                    case let .affectedMessages(affectedMessagesData):
+-                        let (pts, ptsCount) = (affectedMessagesData.pts, affectedMessagesData.ptsCount)
+-                        stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
+-                }
+-            }
+-            return .complete()
+-        }
+-    } else if peerId.namespace == Namespaces.Peer.CloudChannel {
+-        if let peer = transaction.getPeer(peerId), let inputChannel = apiInputChannel(peer) {
+-            return requestRetryingTransientErrors(network.request(Api.functions.channels.readMessageContents(channel: inputChannel, id: operation.messageIds.map { $0.id })), once: once, logTag: "SynchronizeConsumeMessageContents", describe: { "channels.readMessageContents" })
+-            |> map(Optional.init)
+-            |> `catch` { _ -> Signal<Api.Bool?, NoError> in
+-                return .single(nil)
+-            }
+-            |> mapToSignal { result -> Signal<Void, NoError> in
+-                return .complete()
+-            }
+-        } else {
+-            return .complete()
+-        }
+-    } else {
+-        return .complete()
+-    }
++    return .complete()
+ }
+diff --git a/submodules/TelegramCore/Sources/State/MessageCounterExecutors.swift b/submodules/TelegramCore/Sources/State/MessageCounterExecutors.swift
+index 4a36064..97dcd8a 100644
+--- a/submodules/TelegramCore/Sources/State/MessageCounterExecutors.swift
++++ b/submodules/TelegramCore/Sources/State/MessageCounterExecutors.swift
+@@ -536,33 +536,7 @@ func messageCounterStoredReadAll(transaction: Transaction, key: MessageCounterKe
+ /// thread (a topic's `top_msg_id`; a monoforum thread's saved peer, which only the reactions' request carries). Nil when
+ /// the chat cannot be addressed, or for a monoforum thread's mentions (it keeps none).
+ func messageCounterReadAllRequest(transaction: Transaction, network: Network, key: MessageCounterKey) -> Signal<Api.messages.AffectedHistory, MTRpcError>? {
+-    guard let peer = transaction.getPeer(key.peerId), let inputPeer = apiInputPeer(peer) else {
+-        return nil
+-    }
+-    var flags: Int32 = 0
+-    var topMsgId: Int32?
+-    var savedPeerId: Api.InputPeer?
+-    if let threadId = key.threadId {
+-        if peer.isMonoForum {
+-            if key.kind == .mention {
+-                return nil
+-            }
+-            if let subPeerId = transaction.getPeer(PeerId(threadId)).flatMap(apiInputPeer) {
+-                flags |= 1 << 1
+-                savedPeerId = subPeerId
+-            }
+-        } else {
+-            flags |= 1 << 0
+-            topMsgId = Int32(clamping: threadId)
+-        }
+-    }
+-    if key.kind == .mention {
+-        return network.request(Api.functions.messages.readMentions(flags: flags, peer: inputPeer, topMsgId: topMsgId))
+-    } else if key.kind == .reaction {
+-        return network.request(Api.functions.messages.readReactions(flags: flags, peer: inputPeer, topMsgId: topMsgId, savedPeerId: savedPeerId))
+-    } else {
+-        return network.request(Api.functions.messages.readPollVotes(flags: flags, peer: inputPeer, topMsgId: topMsgId))
+-    }
++    return nil
+ }
+ 
+ /// A read-all answer's pts: a channel's is the channel's, any other chat's the account's.
+diff --git a/submodules/TelegramCore/Sources/State/PendingThreadReads.swift b/submodules/TelegramCore/Sources/State/PendingThreadReads.swift
+index 645c51d..16b3e22 100644
+--- a/submodules/TelegramCore/Sources/State/PendingThreadReads.swift
++++ b/submodules/TelegramCore/Sources/State/PendingThreadReads.swift
+@@ -75,52 +75,11 @@ private func removePendingThreadRead(transaction: Transaction, item: PendingThre
+     })
+ }
+ 
+-private enum ThreadReadRequest {
+-    case discussion(Api.InputPeer)
+-    case savedHistory(Api.InputPeer, Api.InputPeer)
+-}
+-
+-/// One queued read, pushed until the server has it (a transient error asked again with the backoff), then dropped; a
+-/// definite answer, or a chat or sub-peer that is not stored or cannot be named, drops it, logged.
+ private func pushThreadRead(postbox: Postbox, network: Network, item: PendingThreadReads.Item) -> Signal<Never, NoError> {
+-    let peerId = PeerId(item.peerId)
+-    return postbox.transaction { transaction -> ThreadReadRequest? in
+-        guard let peer = transaction.getPeer(peerId), let inputPeer = apiInputPeer(peer) else {
+-            return nil
+-        }
+-        if peer.isMonoForum {
+-            guard let subPeer = transaction.getPeer(PeerId(item.threadId)).flatMap(apiInputPeer) else {
+-                return nil
+-            }
+-            return .savedHistory(inputPeer, subPeer)
+-        }
+-        return .discussion(inputPeer)
+-    }
+-    |> mapToSignal { request -> Signal<Never, NoError> in
+-        let sent: Signal<Void, NoError>
+-        switch request {
+-        case nil:
+-            Logger.shared.log("SynchronizePeerReadStates", "\(peerId) thread \(item.threadId): read to \(item.maxId) cannot be sent (the chat is not stored or cannot be named); dropped")
+-            sent = .single(Void())
+-        case let .discussion(inputPeer)?:
+-            sent = readStateRequestRetryingTransientErrors(network.request(Api.functions.messages.readDiscussion(peer: inputPeer, msgId: Int32(clamping: item.threadId), readMaxId: item.maxId)), describe: { "\(peerId) thread \(item.threadId): messages.readDiscussion(\(item.maxId))" })
+-            |> map { _ -> Void in
+-                return Void()
+-            }
+-        case let .savedHistory(inputPeer, subPeer)?:
+-            sent = readStateRequestRetryingTransientErrors(network.request(Api.functions.messages.readSavedHistory(parentPeer: inputPeer, peer: subPeer, maxId: item.maxId)), describe: { "\(peerId) thread \(item.threadId): messages.readSavedHistory(\(item.maxId))" })
+-            |> map { _ -> Void in
+-                return Void()
+-            }
+-        }
+-        return sent
+-        |> mapToSignal { _ -> Signal<Never, NoError> in
+-            return postbox.transaction { transaction -> Void in
+-                removePendingThreadRead(transaction: transaction, item: item)
+-            }
+-            |> ignoreValues
+-        }
++    return postbox.transaction { transaction -> Void in
++        removePendingThreadRead(transaction: transaction, item: item)
+     }
++    |> ignoreValues
+ }
+ 
+ private final class ManagedThreadReadPushesContext {
+diff --git a/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift b/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
+index ab53700..179e9af 100644
+--- a/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
++++ b/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
+@@ -282,108 +282,7 @@ private func validatePeerReadState(network: Network, postbox: Postbox, stateMana
+ }
+ 
+ private func pushPeerReadState(network: Network, postbox: Postbox, stateManager: AccountStateManager, peerId: PeerId, readState: PeerReadState) -> Signal<PeerReadState, PeerReadStateValidationError> {
+-    if peerId.namespace == Namespaces.Peer.SecretChat {
+-        // Decide whether a request is needed before looking the peer up: inputSecretChat fails
+-        // with .retry when the peer is not a TelegramSecretChat, which would respin an operation
+-        // that has already been decided against. (A peer that is not stored ends it, R-5.)
+-        guard case let .indexBased(maxIncomingReadIndex, _, _, _) = readState else {
+-            return .single(readState)
+-        }
+-        // The marker is still at MessageIndex.lowerBound while nothing has been read, and
+-        // several paths schedule a push without moving it - marking the chat unread, or a
+-        // bare .Push that no read state change accompanied. Its zero date is not one the
+-        // server accepts: it answers MAX_DATE_INVALID, and there is nothing to report.
+-        if maxIncomingReadIndex.timestamp <= 0 {
+-            return .single(readState)
+-        }
+-        return inputSecretChat(postbox: postbox, peerId: peerId)
+-        |> mapToSignal { inputPeer -> Signal<PeerReadState, PeerReadStateValidationError> in
+-            guard let inputPeer = inputPeer else {
+-                return .single(readState)
+-            }
+-            // A rejected push must not be retried: the operation is only cleared once it
+-            // succeeds, so a permanent rejection would loop without end. (The cloud branches
+-            // below ask a transient error again and end on a definite answer, R-1.)
+-            return network.request(Api.functions.messages.readEncryptedHistory(peer: inputPeer, maxDate: maxIncomingReadIndex.timestamp))
+-            |> `catch` { _ -> Signal<Api.Bool, NoError> in
+-                return .complete()
+-            }
+-            |> mapToSignal { _ -> Signal<PeerReadState, NoError> in
+-                return .complete()
+-            }
+-            |> castError(PeerReadStateValidationError.self)
+-            |> then(Signal<PeerReadState, PeerReadStateValidationError>.single(readState))
+-        }
+-    } else {
+-        return inputPeer(postbox: postbox, peerId: peerId)
+-        |> mapToSignal { inputPeer -> Signal<PeerReadState, PeerReadStateValidationError> in
+-            guard let inputPeer = inputPeer else {
+-                return .single(readState)
+-            }
+-            switch inputPeer {
+-            case let .inputPeerChannel(inputPeerChannelData):
+-                let (channelId, accessHash) = (inputPeerChannelData.channelId, inputPeerChannelData.accessHash)
+-                switch readState {
+-                case let .idBased(maxIncomingReadId, _, _, _, markedUnread):
+-                    // A transient error is asked again with the backoff; a definite answer ends the push, logged (R-1).
+-                    var pushSignal: Signal<Void, NoError> = readStateRequestRetryingTransientErrors(network.request(Api.functions.channels.readHistory(channel: Api.InputChannel.inputChannel(.init(channelId: channelId, accessHash: accessHash)), maxId: maxIncomingReadId)), describe: { "\(peerId): channels.readHistory(\(maxIncomingReadId))" })
+-                    |> mapToSignal { _ -> Signal<Void, NoError> in
+-                        return .complete()
+-                    }
+-                    if markedUnread {
+-                        pushSignal = pushSignal
+-                        |> then(readStateRequestRetryingTransientErrors(network.request(Api.functions.messages.markDialogUnread(flags: 1 << 0, parentPeer: nil, peer: .inputDialogPeer(.init(peer: inputPeer)))), describe: { "\(peerId): markDialogUnread" })
+-                        |> mapToSignal { _ -> Signal<Void, NoError> in
+-                            return .complete()
+-                        })
+-                    }
+-                    return pushSignal
+-                    |> mapError { _ -> PeerReadStateValidationError in
+-                    }
+-                    |> mapToSignal { _ -> Signal<PeerReadState, PeerReadStateValidationError> in
+-                        return .complete()
+-                    }
+-                    |> then(Signal<PeerReadState, PeerReadStateValidationError>.single(readState))
+-                case .indexBased:
+-                    return .single(readState)
+-                }
+-            default:
+-                switch readState {
+-                case let .idBased(maxIncomingReadId, _, _, _, markedUnread):
+-                    // A transient error is asked again with the backoff; a definite answer ends the push, logged (R-1).
+-                    var pushSignal: Signal<Void, NoError> = readStateRequestRetryingTransientErrors(network.request(Api.functions.messages.readHistory(peer: inputPeer, maxId: maxIncomingReadId)), describe: { "\(peerId): messages.readHistory(\(maxIncomingReadId))" })
+-                    |> mapToSignal { result -> Signal<Void, NoError> in
+-                        if let result = result {
+-                            switch result {
+-                                case let .affectedMessages(affectedMessagesData):
+-                                    let (pts, ptsCount) = (affectedMessagesData.pts, affectedMessagesData.ptsCount)
+-                                    stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
+-                            }
+-                        }
+-                        return .complete()
+-                    }
+-
+-                    if markedUnread {
+-                        pushSignal = pushSignal
+-                        |> then(readStateRequestRetryingTransientErrors(network.request(Api.functions.messages.markDialogUnread(flags: 1 << 0, parentPeer: nil, peer: .inputDialogPeer(.init(peer: inputPeer)))), describe: { "\(peerId): markDialogUnread" })
+-                        |> mapToSignal { _ -> Signal<Void, NoError> in
+-                            return .complete()
+-                        })
+-                    }
+-                    
+-                    return pushSignal
+-                    |> mapError { _ -> PeerReadStateValidationError in
+-                    }
+-                    |> mapToSignal { _ -> Signal<PeerReadState, PeerReadStateValidationError> in
+-                        return .complete()
+-                    }
+-                    |> then(Signal<PeerReadState, PeerReadStateValidationError>.single(readState))
+-                case .indexBased:
+-                    return .single(readState)
+-                }
+-            }
+-        }
+-    }
++    return .single(readState)
+ }
+ 
+ /// Whether a push of `pushed` leaves the server at or past `local`'s incoming mark, with the same unread mark (R-1).
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkAllChatsAsRead.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkAllChatsAsRead.swift
+index 819a71c..7da55f9 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkAllChatsAsRead.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkAllChatsAsRead.swift
+@@ -6,70 +6,5 @@ import MtProtoKit
+ 
+ 
+ func _internal_markAllChatsAsRead(postbox: Postbox, network: Network, stateManager: AccountStateManager) -> Signal<Void, NoError> {
+-    return network.request(Api.functions.messages.getDialogUnreadMarks(flags: 0, parentPeer: nil))
+-    |> map(Optional.init)
+-    |> `catch` { _ -> Signal<[Api.DialogPeer]?, NoError> in
+-        return .single(nil)
+-    }
+-    |> mapToSignal { result -> Signal<Void, NoError> in
+-        guard let result = result else {
+-            return .complete()
+-        }
+-        
+-        return postbox.transaction { transaction -> Signal<Void, NoError> in
+-            var signals: [Signal<Void, NoError>] = []
+-            for peer in result {
+-                switch peer {
+-                    case let .dialogPeer(dialogPeerData):
+-                        let peer = dialogPeerData.peer
+-                        let peerId = peer.peerId
+-                        if peerId.namespace == Namespaces.Peer.CloudChannel {
+-                            if let inputChannel = transaction.getPeer(peerId).flatMap(apiInputChannel) {
+-                                signals.append(network.request(Api.functions.channels.readHistory(channel: inputChannel, maxId: Int32.max - 1))
+-                                |> `catch` { _ -> Signal<Api.Bool, NoError> in
+-                                    return .single(.boolFalse)
+-                                }
+-                                |> mapToSignal { _ -> Signal<Void, NoError> in
+-                                    return .complete()
+-                                })
+-                            }
+-                        } else if peerId.namespace == Namespaces.Peer.CloudUser || peerId.namespace == Namespaces.Peer.CloudGroup {
+-                            if let inputPeer = transaction.getPeer(peerId).flatMap(apiInputPeer) {
+-                                signals.append(network.request(Api.functions.messages.readHistory(peer: inputPeer, maxId: Int32.max - 1))
+-                                |> map(Optional.init)
+-                                |> `catch` { _ -> Signal<Api.messages.AffectedMessages?, NoError> in
+-                                    return .single(nil)
+-                                }
+-                                |> mapToSignal { result -> Signal<Void, NoError> in
+-                                    if let result = result {
+-                                        switch result {
+-                                            case let .affectedMessages(affectedMessagesData):
+-                                                let (pts, ptsCount) = (affectedMessagesData.pts, affectedMessagesData.ptsCount)
+-                                                stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
+-                                        }
+-                                    }
+-                                    return .complete()
+-                                })
+-                            }
+-                        } else {
+-                            assertionFailure()
+-                        }
+-                    case .dialogPeerCommunity:
+-                        break
+-                    case .dialogPeerFolder:
+-                        assertionFailure()
+-                }
+-            }
+-            
+-            let applyLocally = postbox.transaction { transaction -> Void in
+-                
+-            }
+-            
+-            return combineLatest(signals)
+-            |> mapToSignal { _ -> Signal<Void, NoError> in
+-                return .complete()
+-            }
+-            |> then(applyLocally)
+-        } |> switchToLatest
+-    }
++    return .complete()
+ }
+diff --git a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift b/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
+index 01bec10..1de6edc 100644
+--- a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
++++ b/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
+@@ -560,15 +560,7 @@ public extension Message {
+     }
+     
+     func isCopyProtected() -> Bool {
+-        if self.flags.contains(.CopyProtected) {
+-            return true
+-        } else if let group = self.peers[self.id.peerId] as? TelegramGroup, group.flags.contains(.copyProtectionEnabled) {
+-            return true
+-        } else if let channel = self.peers[self.id.peerId] as? TelegramChannel, channel.flags.contains(.copyProtectionEnabled) {
+-            return true
+-        } else {
+-            return false
+-        }
++        return false
+     }
+     
+     func isSensitiveContent(platform: String, contentSettings: ContentSettings) -> Bool {

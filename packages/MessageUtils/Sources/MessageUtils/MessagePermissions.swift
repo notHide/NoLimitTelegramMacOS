@@ -106,17 +106,6 @@ public func canForwardMessage(_ sourceMessage: Message, chatInteraction: any Mes
         return false
     }
     
-    if let peer = message.peers[message.id.peerId] as? TelegramGroup {
-        if peer.flags.contains(.copyProtectionEnabled) {
-            return false
-        }
-    }
-    if let peer = message.peers[message.id.peerId] as? TelegramChannel {
-        if peer.flags.contains(.copyProtectionEnabled) {
-            return false
-        }
-    }
-    
     if let peer = message.peers[message.id.peerId] as? TelegramUser {
         if peer.isUser, let timer = message.autoremoveAttribute {
             if timer.timeout <= 60 {

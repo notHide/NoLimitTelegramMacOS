@@ -716,7 +716,96 @@ public func animatedEmojiStickerCandidateKey(_ message: Message) -> String? {
     return original.withoutColorizer.emojiUnmodified
 }
 
-public func messageEntries(_ messagesEntries: [MessageHistoryEntry], location: ChatLocation? = nil, maxReadIndex:MessageIndex? = nil, includeHoles: Bool = true, dayGrouping: Bool = false, renderType: ChatItemRenderType = .list, includeBottom:Bool = false, timeDifference: TimeInterval = 0, ranks:CachedChannelAdminRanks? = nil, pollAnswersLoading: [MessageId : ChatPollStateData] = [:], threadLoading: MessageId? = nil, groupingPhotos: Bool = false, autoplayMedia: AutoplayMediaPreferences? = nil, searchState: SearchMessagesResultState? = nil, animatedEmojiStickers: [String: StickerPackItem] = [:], topFixedMessages: [Message]? = nil, customChannelDiscussionReadState: MessageId? = nil, customThreadOutgoingReadState: MessageId? = nil, addRepliesHeader: Bool = false, addWelcomeMessagesHeader: Bool = false, addTopThreadInset: CGFloat? = nil, updatingMedia: [MessageId: ChatUpdatingMessageMedia] = [:], adMessage:Message? = nil, dynamicAdMessages: [Message] = [], chatTheme: TelegramPresentationTheme = theme, reactions: AvailableReactions? = nil, transribeState: [MessageId : TranscribeAudioState] = [:], useLocalVoiceTranscription: Bool = false, localVoiceTranscriptions: [MessageId: LocalVoiceTranscriptionState] = [:], topicCreatorId: PeerId? = nil, mediaRevealed: Set<MessageId> = Set(), translate: ChatLiveTranslateContext.State? = nil, storyState: PeerExpiringStoryListContext.State? = nil, peerStoryStats: [PeerId : PeerStoryStats] = [:], cachedData: CachedPeerData? = nil, peer: Peer? = nil, holeLater: Bool = false, holeEarlier: Bool = false, recommendedChannels: RecommendedChannels? = nil, includeJoin: Bool = false, earlierId: MessageIndex? = nil, laterId: MessageIndex? = nil, automaticDownload: AutomaticMediaDownloadSettings = .defaultSettings, savedMessageTags: SavedMessageTags? = nil, contentSettings: ContentSettings? = nil, codeSyntaxData: [CodeSyntaxKey : CodeSyntaxResult] = [:], messageEffects: AvailableMessageEffects? = nil, factCheckRevealed: Set<MessageId> = Set(), solutionRevealed: Set<MessageId> = Set(), quoteRevealed: Set<QuoteMessageIndex> = Set(), detailsExpanded: Set<DetailsMessageIndex> = Set(), peerStatus: PeerStatusSettings? = nil, commonGroups: GroupsInCommonState? = nil, monoforumState: MonoforumUIState? = nil, accountPeerId: PeerId? = nil, contentConfig: ContentSettingsConfiguration = .default, walletFiatRate: WalletFiatRateProjection? = nil) -> [ChatHistoryEntry] {
+private let blockedGroupMessagePlaceholder = "此人已被屏蔽，消息不予展示"
+
+private func isGroupPeerForBlockedMask(_ peer: Peer?) -> Bool {
+    if peer is TelegramGroup {
+        return true
+    }
+    if let channel = peer as? TelegramChannel, case .group = channel.info {
+        return true
+    }
+    return false
+}
+
+private func maskedBlockedGroupMessage(_ message: Message) -> Message {
+    return Message(
+        stableId: message.stableId,
+        stableVersion: message.stableVersion &+ 1,
+        id: message.id,
+        globallyUniqueId: message.globallyUniqueId,
+        groupingKey: nil,
+        groupInfo: nil,
+        threadId: message.threadId,
+        timestamp: message.timestamp,
+        flags: message.flags,
+        tags: [],
+        globalTags: [],
+        localTags: [],
+        customTags: [],
+        forwardInfo: nil,
+        author: message.author,
+        text: blockedGroupMessagePlaceholder,
+        attributes: [],
+        media: [],
+        peers: message.peers,
+        associatedMessages: SimpleDictionary<MessageId, Message>(),
+        associatedMessageIds: [],
+        associatedMedia: [:],
+        associatedThreadInfo: nil,
+        associatedStories: [:]
+    )
+}
+
+private func maskingBlockedGroupAssociatedMessages(_ message: Message, blockedPeerIds: Set<PeerId>, accountPeerId: PeerId?) -> Message {
+    guard !message.associatedMessages.isEmpty else {
+        return message
+    }
+    var changed = false
+    var updated = SimpleDictionary<MessageId, Message>()
+    for (id, associated) in message.associatedMessages {
+        if let authorId = associated.author?.id,
+           authorId != accountPeerId,
+           blockedPeerIds.contains(authorId),
+           !(associated.media.first is TelegramMediaAction) {
+            updated[id] = maskedBlockedGroupMessage(associated)
+            changed = true
+        } else {
+            updated[id] = associated
+        }
+    }
+    guard changed else {
+        return message
+    }
+    return Message(
+        stableId: message.stableId,
+        stableVersion: message.stableVersion &+ 1,
+        id: message.id,
+        globallyUniqueId: message.globallyUniqueId,
+        groupingKey: message.groupingKey,
+        groupInfo: message.groupInfo,
+        threadId: message.threadId,
+        timestamp: message.timestamp,
+        flags: message.flags,
+        tags: message.tags,
+        globalTags: message.globalTags,
+        localTags: message.localTags,
+        customTags: message.customTags,
+        forwardInfo: message.forwardInfo,
+        author: message.author,
+        text: message.text,
+        attributes: message.attributes,
+        media: message.media,
+        peers: message.peers,
+        associatedMessages: updated,
+        associatedMessageIds: message.associatedMessageIds,
+        associatedMedia: message.associatedMedia,
+        associatedThreadInfo: message.associatedThreadInfo,
+        associatedStories: message.associatedStories
+    )
+}
+
+public func messageEntries(_ messagesEntries: [MessageHistoryEntry], location: ChatLocation? = nil, maxReadIndex:MessageIndex? = nil, includeHoles: Bool = true, dayGrouping: Bool = false, renderType: ChatItemRenderType = .list, includeBottom:Bool = false, timeDifference: TimeInterval = 0, ranks:CachedChannelAdminRanks? = nil, pollAnswersLoading: [MessageId : ChatPollStateData] = [:], threadLoading: MessageId? = nil, groupingPhotos: Bool = false, autoplayMedia: AutoplayMediaPreferences? = nil, searchState: SearchMessagesResultState? = nil, animatedEmojiStickers: [String: StickerPackItem] = [:], topFixedMessages: [Message]? = nil, customChannelDiscussionReadState: MessageId? = nil, customThreadOutgoingReadState: MessageId? = nil, addRepliesHeader: Bool = false, addWelcomeMessagesHeader: Bool = false, addTopThreadInset: CGFloat? = nil, updatingMedia: [MessageId: ChatUpdatingMessageMedia] = [:], adMessage:Message? = nil, dynamicAdMessages: [Message] = [], chatTheme: TelegramPresentationTheme = theme, reactions: AvailableReactions? = nil, transribeState: [MessageId : TranscribeAudioState] = [:], useLocalVoiceTranscription: Bool = false, localVoiceTranscriptions: [MessageId: LocalVoiceTranscriptionState] = [:], topicCreatorId: PeerId? = nil, mediaRevealed: Set<MessageId> = Set(), translate: ChatLiveTranslateContext.State? = nil, storyState: PeerExpiringStoryListContext.State? = nil, peerStoryStats: [PeerId : PeerStoryStats] = [:], cachedData: CachedPeerData? = nil, peer: Peer? = nil, holeLater: Bool = false, holeEarlier: Bool = false, recommendedChannels: RecommendedChannels? = nil, includeJoin: Bool = false, earlierId: MessageIndex? = nil, laterId: MessageIndex? = nil, automaticDownload: AutomaticMediaDownloadSettings = .defaultSettings, savedMessageTags: SavedMessageTags? = nil, contentSettings: ContentSettings? = nil, codeSyntaxData: [CodeSyntaxKey : CodeSyntaxResult] = [:], messageEffects: AvailableMessageEffects? = nil, factCheckRevealed: Set<MessageId> = Set(), solutionRevealed: Set<MessageId> = Set(), quoteRevealed: Set<QuoteMessageIndex> = Set(), detailsExpanded: Set<DetailsMessageIndex> = Set(), peerStatus: PeerStatusSettings? = nil, commonGroups: GroupsInCommonState? = nil, monoforumState: MonoforumUIState? = nil, accountPeerId: PeerId? = nil, contentConfig: ContentSettingsConfiguration = .default, walletFiatRate: WalletFiatRateProjection? = nil, blockedPeerIds: Set<PeerId> = Set()) -> [ChatHistoryEntry] {
     var entries: [ChatHistoryEntry] = []
     let entryAutoplayMedia = LockdownContentPolicy.restrictsAutomaticMedia ? LockdownContentPolicy.stillAutoplay : autoplayMedia
 
@@ -825,6 +914,31 @@ public func messageEntries(_ messagesEntries: [MessageHistoryEntry], location: C
             }
         }
         return true
+    }
+
+    if !blockedPeerIds.isEmpty {
+        var seenBlockedGroupingKeys = Set<Int64>()
+        messagesEntries = messagesEntries.compactMap { entry in
+            let chatPeer = peer ?? entry.message.peers[entry.message.id.peerId]
+            guard isGroupPeerForBlockedMask(chatPeer) else {
+                return entry
+            }
+            if let authorId = entry.message.author?.id,
+               authorId != accountPeerId,
+               blockedPeerIds.contains(authorId),
+               !(entry.message.media.first is TelegramMediaAction) {
+                if let groupingKey = entry.message.groupingKey, !seenBlockedGroupingKeys.insert(groupingKey).inserted {
+                    return nil
+                }
+                let masked = maskedBlockedGroupMessage(entry.message)
+                return MessageHistoryEntry(message: masked, isRead: entry.isRead, location: entry.location, monthLocation: entry.monthLocation, attributes: entry.attributes)
+            }
+            let updatedMessage = maskingBlockedGroupAssociatedMessages(entry.message, blockedPeerIds: blockedPeerIds, accountPeerId: accountPeerId)
+            if updatedMessage === entry.message {
+                return entry
+            }
+            return MessageHistoryEntry(message: updatedMessage, isRead: entry.isRead, location: entry.location, monthLocation: entry.monthLocation, attributes: entry.attributes)
+        }
     }
     
     let insertPendingProccessing:(ChatHistoryEntry)->Void = { entry in

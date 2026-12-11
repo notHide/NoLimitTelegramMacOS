@@ -539,10 +539,7 @@ enum TranslateLoomLibrary {
                 let copyRestriction = context.account.postbox.transaction { transaction -> String? in
                     var isProtected = true
                     if let message = transaction.getMessage(messageId) {
-                        isProtected = message.containsSecretMedia || message.isCopyProtected()
-                        if !isProtected, let cachedData = transaction.getPeerCachedData(peerId: messageId.peerId) as? CachedUserData {
-                            isProtected = cachedData.flags.contains(.copyProtectionEnabled) || cachedData.flags.contains(.myCopyProtectionEnabled)
-                        }
+                        isProtected = message.containsSecretMedia
                     }
                     if !isProtected {
                         return nil
