@@ -41,24 +41,12 @@ public final class Analytics {
     }
 
     public func setEngine(_ engine: TelegramEngine?) {
-        if let engine = engine {
-            setSink({ [weak self] type, data in
-                guard let self = self else { return }
-                if self.appLogContext == nil {
-                    self.appLogContext = engine.accountData.createAppLogEventContext()
-                }
-                if let context = self.appLogContext {
-                    engine.accountData.addAppLogEvent(type: type, data: data, context: context)
-                }
-            }, owner: engine.account)
-        } else {
-            setSink(nil, owner: nil)
-        }
+        setSink(nil, owner: nil)
     }
 
     public var isEnabled: Bool {
-        get { policy.isEnabled }
-        set { policy.isEnabled = newValue }
+        get { false }
+        set { policy.isEnabled = false }
     }
 
     func setSink(_ sink: Sink?, owner: AnyObject?) {
@@ -92,32 +80,9 @@ public final class Analytics {
     }
 
     public func send(_ event: @autoclosure () -> AnalyticsEvent, scope: AnalyticsScope? = nil) {
-        policy.sync {
-            guard policy.accepts(scope) else { return }
-            let event = event()
-            sendRaw(type: event.name.rawValue, data: .dictionary(event.params), scope: scope)
-        }
     }
 
     public func sendRaw(type: String, data: @autoclosure () -> JSON, scope: AnalyticsScope? = nil) {
-        policy.sync {
-            guard policy.accepts(scope), let sink = sink, case let .dictionary(params) = data() else { return }
-            guard policy.accepts(scope), !Self.containsExcludedContext(params), Self.validate(type: type, params: params).isEmpty else { return }
-            var values = params
-            for (key, value) in AnalyticsCommon.params() {
-                values[key] = value
-            }
-            values["session_id"] = .string(sessionId)
-            values["seq"] = .number(Double(seq))
-            values["layout"] = .string(currentLayout.rawValue)
-            guard Self.validate(type: type, params: values).isEmpty else { return }
-            #if DEBUG
-            logger?("\(type) \(JSON.dictionary(values).string ?? "")")
-            #endif
-            guard policy.accepts(scope) else { return }
-            seq += 1
-            sink(type, .dictionary(values))
-        }
     }
 
     private static func containsExcludedContext(_ params: [String: JSON]) -> Bool {

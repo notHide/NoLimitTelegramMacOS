@@ -17,7 +17,8 @@ APPLIED_XCODE27=0
 cleanup() {
     if [ "$APPLIED_XCODE27" = "1" ]; then
         sh scripts/xcode27.sh revert || true
-        git -C submodules/telegram-ios checkout -- submodules/TelegramCore/Package.swift || true
+        git checkout -- packages/DustLayer/Package.swift || true
+        git -C submodules/telegram-ios checkout -- submodules/TelegramCore/Package.swift submodules/MetalEngine/Package.swift || true
     fi
 }
 trap cleanup EXIT
@@ -53,6 +54,8 @@ xcodebuild \
 SRC="$DERIVED_DATA/Build/Products/Release/Telegram.app"
 DST="/Applications/Hidegram.app"
 
+pkill -f "/Applications/Hidegram.app" 2>/dev/null || true
+sleep 1
 rm -rf "$DST"
 ditto "$SRC" "$DST"
 
