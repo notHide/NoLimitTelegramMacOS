@@ -98,10 +98,16 @@ xattr -cr "$DST"
 
 SIGN_ID="${HIDEGRAM_SIGN_IDENTITY:-}"
 if [ -z "$SIGN_ID" ]; then
-    SIGN_ID="$(security find-identity -v -p codesigning | awk '/Apple Development:/ {print $2; exit}')"
-    if [ -z "$SIGN_ID" ] || ! codesign --force --sign "$SIGN_ID" "$DST/Contents/Frameworks/SharedCore.framework" >/dev/null 2>&1; then
-        SIGN_ID="-"
-    fi
+    SIGN_ID="-"
+    while IFS= read -r candidate; do
+        [ -n "$candidate" ] || continue
+        if codesign --force --sign "$candidate" "$DST/Contents/Frameworks/SharedCore.framework" >/dev/null 2>&1; then
+            if ! spctl -a -vvv "$DST/Contents/Frameworks/SharedCore.framework" 2>&1 | grep -q "CSSMERR_TP_CERT_REVOKED"; then
+                SIGN_ID="$candidate"
+                break
+            fi
+        fi
+    done < <(security find-identity -v -p codesigning | awk '/Apple Development:/ {print $2}')
 fi
 
 if [ -d "$DST/Contents/Frameworks/Sparkle.framework" ]; then
