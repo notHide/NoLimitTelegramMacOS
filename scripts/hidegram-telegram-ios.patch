@@ -244,6 +244,28 @@ index 66539c6..ded58c7 100644
  }
  
  /// The thread's queued read mark (`PreferencesKeys.pendingThreadReads`), nil when none is queued.
+diff --git a/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift b/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
+index 7256668..c9270ea 100644
+--- a/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
++++ b/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
+@@ -45,7 +45,7 @@ private final class AccountPresenceManagerImpl {
+     private func updatePresence(_ isOnline: Bool) {
+         let request: Signal<Api.Bool, MTRpcError>
+         if isOnline {
+-            let timer = SignalKitTimer(timeout: 30.0, repeat: false, completion: { [weak self] in
++            let timer = SignalKitTimer(timeout: 15.0, repeat: false, completion: { [weak self] in
+                 guard let strongSelf = self else {
+                     return
+                 }
+@@ -53,7 +53,7 @@ private final class AccountPresenceManagerImpl {
+             }, queue: self.queue)
+             self.onlineTimer = timer
+             timer.start()
+-            request = self.network.request(Api.functions.account.updateStatus(offline: .boolFalse))
++            request = self.network.request(Api.functions.account.updateStatus(offline: .boolTrue))
+         } else {
+             self.onlineTimer?.invalidate()
+             self.onlineTimer = nil
 diff --git a/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift b/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
 index b05d265..bbff649 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
