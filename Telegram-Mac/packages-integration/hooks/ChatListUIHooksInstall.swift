@@ -78,29 +78,7 @@ func mapChatListInAppLink(_ link: inAppLink) -> ChatListInAppLink {
 }
 
 func makeChatListCrashReportCard(_ context: any AccountContextProtocol) -> Signal<ChatListCrashReportCard?, NoError> {
-    return combineLatest(crashReportStore.reports, harnessCrashReportStore.reports) |> deliverOnMainQueue |> map { reports, harnessReports -> ChatListCrashReportCard? in
-        if let newest = reports.first {
-            let title = reports.count == 1 ? L.crashReport.cardTitle : L.crashReport.cardTitleTimes(reports.count)
-            let caption = L.crashReport.caption(newest.appVersion, newest.buildVersion, crashReportSource)
-            return ChatListCrashReportCard(id: newest.incidentId, title: title, info: L.crashReport.cardInfo, icon: crashReportIcon(), action: {
-                crashReportStore.markHandled(reports)
-                sendCrashReports(reports, caption: caption, context: context.concrete)
-            }, dismiss: {
-                crashReportStore.markHandled(reports)
-            })
-        }
-        guard let newest = harnessReports.first else {
-            return nil
-        }
-        let title = L.chatListUI.hooksInstallDictatorQuitUnexpectedly(harnessReports.count)
-        let caption = L.chatListUI.hooksInstallDictatorCrashReport(newest.appVersion, newest.buildVersion)
-        return ChatListCrashReportCard(id: newest.incidentId, title: title, info: L.crashReport.cardInfo, icon: crashReportIcon(bundleIdentifier: harnessBundleIdentifier), action: {
-            harnessCrashReportStore.markHandled(harnessReports)
-            sendCrashReports(harnessReports, caption: caption, context: context.concrete)
-        }, dismiss: {
-            harnessCrashReportStore.markHandled(harnessReports)
-        })
-    }
+    return .single(nil)
 }
 
 func installChatListUIHooks() {

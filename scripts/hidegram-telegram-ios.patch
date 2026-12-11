@@ -1,3 +1,58 @@
+diff --git a/submodules/TelegramCore/Sources/Network/NetworkTelemetry.swift b/submodules/TelegramCore/Sources/Network/NetworkTelemetry.swift
+index 2fee668..ab3fa79 100644
+--- a/submodules/TelegramCore/Sources/Network/NetworkTelemetry.swift
++++ b/submodules/TelegramCore/Sources/Network/NetworkTelemetry.swift
+@@ -21,32 +21,12 @@ public struct NetworkTelemetryConfiguration: Equatable {
+     }
+ 
+     public static func with(appConfiguration: AppConfiguration) -> NetworkTelemetryConfiguration {
+-        guard let data = appConfiguration.data else {
+-            return .disabled
+-        }
+-        var result = NetworkTelemetryConfiguration.disabled
+-        switch data["network_telemetry_enabled"] {
+-        case let value as Bool:
+-            result.isEnabled = value
+-        case let value as Double:
+-            result.isEnabled = value != 0.0
+-        case let value as String:
+-            result.isEnabled = !["", "0", "false", "no"].contains(value.lowercased())
+-        default:
+-            break
+-        }
+-        if let variant = data["network_telemetry_variant"] as? String, !variant.isEmpty {
+-            result.variant = networkTelemetryToken(variant, maxLength: 32)
+-        }
+-        if let interval = data["network_telemetry_report_interval"] as? Double {
+-            result.reportInterval = min(max(interval, 60.0 * 60.0), 7.0 * 24.0 * 60.0 * 60.0)
+-        }
+-        return result
++        return .disabled
+     }
+ }
+ 
+ #if DEBUG
+-let networkTelemetryAlwaysRecords = true
++let networkTelemetryAlwaysRecords = false
+ #else
+ let networkTelemetryAlwaysRecords = false
+ #endif
+@@ -61,14 +41,7 @@ struct NetworkTelemetryOverrides {
+ var networkTelemetryOverrides = NetworkTelemetryOverrides()
+ 
+ func networkTelemetryShouldRecord(supplementary: Bool, isAppExtension: Bool, configuration: NetworkTelemetryConfiguration) -> Bool {
+-    guard AppLogEventCollection.allowsLegacyEvents else { return false }
+-    if let recording = networkTelemetryOverrides.recording {
+-        return recording
+-    }
+-    if supplementary || isAppExtension {
+-        return false
+-    }
+-    return networkTelemetryAlwaysRecords || configuration.isEnabled
++    return false
+ }
+ 
+ func networkTelemetrySystemVersion() -> String {
 diff --git a/submodules/TelegramCore/Sources/State/AccountViewTracker.swift b/submodules/TelegramCore/Sources/State/AccountViewTracker.swift
 index 22a5128..89be93d 100644
 --- a/submodules/TelegramCore/Sources/State/AccountViewTracker.swift
@@ -384,6 +439,211 @@ index b05d265..bbff649 100644
      }
  }
  
+diff --git a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift b/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
+index e8e0887..6f82d4b 100644
+--- a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
++++ b/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
+@@ -26,182 +26,6 @@ struct PeerInputActivityRecord: Equatable {
+     let updateId: Int32
+ }
+ 
+-private final class ManagedLocalTypingActivitiesContext {
+-    private var disposables: [PeerActivitySpace: (PeerInputActivityRecord, MetaDisposable)] = [:]
+-    
+-    func update(activities: [PeerActivitySpace: [(PeerId, PeerInputActivityRecord)]]) -> (start: [(PeerActivitySpace, PeerInputActivityRecord?, MetaDisposable)], dispose: [MetaDisposable]) {
+-        var start: [(PeerActivitySpace, PeerInputActivityRecord?, MetaDisposable)] = []
+-        var dispose: [MetaDisposable] = []
+-        
+-        var validPeerIds = Set<PeerActivitySpace>()
+-        for (peerId, record) in activities {
+-            if let activity = record.first?.1 {
+-                validPeerIds.insert(peerId)
+-                
+-                let currentRecord = self.disposables[peerId]
+-                if currentRecord == nil || currentRecord!.0 != activity {
+-                    if let disposable = currentRecord?.1 {
+-                        dispose.append(disposable)
+-                    }
+-                    
+-                    let disposable = MetaDisposable()
+-                    start.append((peerId, activity, disposable))
+-                    
+-                    self.disposables[peerId] = (activity, disposable)
+-                }
+-            }
+-        }
+-        
+-        var removePeerIds: [PeerActivitySpace] = []
+-        for key in self.disposables.keys {
+-            if !validPeerIds.contains(key) {
+-                removePeerIds.append(key)
+-            }
+-        }
+-        
+-        for peerId in removePeerIds {
+-            dispose.append(self.disposables[peerId]!.1)
+-            self.disposables.removeValue(forKey: peerId)
+-        }
+-        
+-        return (start, dispose)
+-    }
+-    
+-    func dispose() {
+-        for (_, record) in self.disposables {
+-            record.1.dispose()
+-        }
+-        self.disposables.removeAll()
+-    }
+-}
+-
+ func managedLocalTypingActivities(activities: Signal<[PeerActivitySpace: [(PeerId, PeerInputActivityRecord)]], NoError>, postbox: Postbox, network: Network, accountPeerId: PeerId) -> Signal<Void, NoError> {
+-    return Signal { subscriber in
+-        let context = Atomic(value: ManagedLocalTypingActivitiesContext())
+-        let disposable = activities.start(next: { activities in
+-            let (start, dispose) = context.with { context in
+-                return context.update(activities: activities)
+-            }
+-            
+-            for disposable in dispose {
+-                disposable.dispose()
+-            }
+-            
+-            for (peerId, activity, disposable) in start {
+-                var threadId: Int64?
+-                switch peerId.category {
+-                case let .thread(id):
+-                    threadId = id
+-                default:
+-                    break
+-                }
+-                disposable.set(requestActivity(postbox: postbox, network: network, accountPeerId: accountPeerId, peerId: peerId.peerId, threadId: threadId, activity: activity?.activity).start())
+-            }
+-        })
+-        return ActionDisposable {
+-            disposable.dispose()
+-            
+-            context.with { context -> Void in
+-                context.dispose()
+-            }
+-        }
+-    }
+-}
+-
+-private func actionFromActivity(_ activity: PeerInputActivity?) -> Api.SendMessageAction {
+-    if let activity = activity {
+-        switch activity {
+-            case .typingText:
+-                return .sendMessageTypingAction
+-            case .recordingVoice:
+-                return .sendMessageRecordAudioAction
+-            case .playingGame:
+-                return .sendMessageGamePlayAction
+-            case let .uploadingFile(progress):
+-                return .sendMessageUploadDocumentAction(.init(progress: progress))
+-            case let .uploadingPhoto(progress):
+-                return .sendMessageUploadPhotoAction(.init(progress: progress))
+-            case let .uploadingVideo(progress):
+-                return .sendMessageUploadVideoAction(.init(progress: progress))
+-            case .recordingInstantVideo:
+-                return .sendMessageRecordRoundAction
+-            case let .uploadingInstantVideo(progress):
+-                return .sendMessageUploadRoundAction(.init(progress: progress))
+-            case .speakingInGroupCall:
+-                return .speakingInGroupCallAction
+-            case .choosingSticker:
+-                return .sendMessageChooseStickerAction
+-            case let .interactingWithEmoji(emoticon, messageId, interaction):
+-                return .sendMessageEmojiInteraction(.init(emoticon: emoticon, msgId: messageId.id, interaction: interaction?.apiDataJson ?? .dataJSON(.init(data: ""))))
+-            case let .seeingEmojiInteraction(emoticon):
+-                return .sendMessageEmojiInteractionSeen(.init(emoticon: emoticon))
+-        }
+-    } else {
+-        return .sendMessageCancelAction
+-    }
+-}
+-
+-private func requestActivity(postbox: Postbox, network: Network, accountPeerId: PeerId, peerId: PeerId, threadId: Int64?, activity: PeerInputActivity?) -> Signal<Void, NoError> {
+-    return postbox.transaction { transaction -> Signal<Void, NoError> in
+-        if let peer = transaction.getPeer(peerId) {
+-            if peerId == accountPeerId {
+-                return .complete()
+-            }
+-            if let channel = peer as? TelegramChannel, case .broadcast = channel.info {
+-                if let activity = activity {
+-                    switch activity {
+-                    case .speakingInGroupCall:
+-                        break
+-                    default:
+-                        return .complete()
+-                    }
+-                }
+-            }
+-            if let _ = peer as? TelegramUser {
+-                if let presence = transaction.getPeerPresence(peerId: peerId) as? TelegramUserPresence {
+-                    switch presence.status {
+-                    case .none, .lastWeek, .lastMonth:
+-                        return .complete()
+-                    case .recently:
+-                        break
+-                    case let .present(statusTimestamp):
+-                        let timestamp = Int32(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970)
+-                        if statusTimestamp < timestamp - 30 {
+-                            return .complete()
+-                        }
+-                    }
+-                } else {
+-                    return .complete()
+-                }
+-            }
+-            
+-            if let inputPeer = apiInputPeer(peer) {
+-                var flags: Int32 = 0
+-                let topMessageId = threadId.flatMap { Int32(clamping: $0) }
+-                if topMessageId != nil {
+-                    flags |= 1 << 0
+-                }
+-                return network.request(Api.functions.messages.setTyping(flags: flags, peer: inputPeer, topMsgId: topMessageId, action: actionFromActivity(activity)))
+-                |> `catch` { _ -> Signal<Api.Bool, NoError> in
+-                    return .single(.boolFalse)
+-                }
+-                |> mapToSignal { _ -> Signal<Void, NoError> in
+-                    return .complete()
+-                }
+-            } else if let peer = peer as? TelegramSecretChat, activity == .typingText {
+-                let _ = PeerId(peer.id.toInt64())
+-                return network.request(Api.functions.messages.setEncryptedTyping(peer: .inputEncryptedChat(.init(chatId: Int32(peer.id.id._internalGetInt64Value()), accessHash: peer.accessHash)), typing: .boolTrue))
+-                |> `catch` { _ -> Signal<Api.Bool, NoError> in
+-                    return .single(.boolFalse)
+-                }
+-                |> mapToSignal { _ -> Signal<Void, NoError> in
+-                    return .complete()
+-                }
+-            } else {
+-                return .complete()
+-            }
+-        } else {
+-            return .complete()
+-        }
+-    } |> switchToLatest
++    return .complete()
+ }
+diff --git a/submodules/TelegramCore/Sources/State/ManagedSynchronizeAppLogEventsOperations.swift b/submodules/TelegramCore/Sources/State/ManagedSynchronizeAppLogEventsOperations.swift
+index a14a606..3f2e37b 100644
+--- a/submodules/TelegramCore/Sources/State/ManagedSynchronizeAppLogEventsOperations.swift
++++ b/submodules/TelegramCore/Sources/State/ManagedSynchronizeAppLogEventsOperations.swift
+@@ -83,11 +83,7 @@ func managedSynchronizeAppLogEventsOperations(postbox: Postbox, network: Network
+ /// logged and drops the batch (M6's O-6: any error dropped it). The batch's own deadline still applies
+ /// (`AppLogEventCollection.request`).
+ func sendAppLogEvents(network: Network, events: [Api.InputAppEvent], once: SyncCoreOutboxAttempt? = nil) -> Signal<Void, NoError> {
+-    return requestRetryingTransientErrors(network.request(Api.functions.help.saveAppLog(events: events)), once: once, logTag: "SynchronizeAppLogEvents", describe: {
+-        return "help.saveAppLog (\(events.count) events)"
+-    })
+-    |> `catch` { _ -> Signal<Api.Bool, NoError> in .complete() }
+-    |> mapToSignal { _ -> Signal<Void, NoError> in .complete() }
++    return .complete()
+ }
+ 
+ func synchronizeAppLogEventsBatch(postbox: Postbox, entries allEntries: [PeerMergedOperationLogEntry], clock: @escaping () -> Double = { Date().timeIntervalSince1970 }, requestTimeout: Double = AppLogEventLimits.requestTimeout, send: @escaping ([Api.InputAppEvent]) -> Signal<Void, NoError>) -> Signal<Void, NoError> {
 diff --git a/submodules/TelegramCore/Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift b/submodules/TelegramCore/Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift
 index 8709b8c..1709d22 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift
@@ -525,6 +785,58 @@ index 645c51d..16b3e22 100644
  }
  
  private final class ManagedThreadReadPushesContext {
+diff --git a/submodules/TelegramCore/Sources/State/SynchronizeAppLogEventsOperation.swift b/submodules/TelegramCore/Sources/State/SynchronizeAppLogEventsOperation.swift
+index 10359d7..439368e 100644
+--- a/submodules/TelegramCore/Sources/State/SynchronizeAppLogEventsOperation.swift
++++ b/submodules/TelegramCore/Sources/State/SynchronizeAppLogEventsOperation.swift
+@@ -56,47 +56,10 @@ func makeAppLogEventContext(postbox: Postbox) -> AppLogEventContext {
+ }
+ 
+ func _internal_addAppLogEvent(postbox: Postbox, time: Double = Date().timeIntervalSince1970, type: String, peerId: PeerId? = nil, data: JSON = .dictionary([:]), context: AppLogEventContext? = nil) {
+-    let collectionId = context?.identifier
+-    guard AppLogEventCollection.allows(owner: postbox, identifier: collectionId) else { return }
+-    let operation = SynchronizeAppLogEventsOperation(content: .add(time: time, type: type, peerId: PeerId(0), data: data), collectionId: collectionId)
+-    if collectionId != nil || !AppLogEventCollection.allowsLegacyEvents {
+-        guard let bytes = appLogEventSize(operation), AppLogEventLimits.accepts(time: time, now: Date().timeIntervalSince1970, bytes: bytes) else { return }
+-    }
+-    let _ = (postbox.transaction { transaction in
+-        AppLogEventCollection.perform(owner: postbox, identifiers: [collectionId]) {
+-            transaction.operationLogAddEntry(peerId: PeerId(0), tag: OperationLogTags.SynchronizeAppLogEvents, tagLocalIndex: .automatic, tagMergedIndex: .automatic, contents: operation)
+-            if collectionId != nil || !AppLogEventCollection.allowsLegacyEvents {
+-                trimAppLogEvents(transaction: transaction, owner: postbox, now: Date().timeIntervalSince1970)
+-            }
+-        }
+-    }).start()
+ }
+ 
+ func _internal_addAppLogEvent(transaction: Transaction, time: Double, type: String, data: JSON) {
+-    guard AppLogEventCollection.allowsLegacyEvents else { return }
+-    let tag: PeerOperationLogTag = OperationLogTags.SynchronizeAppLogEvents
+-    let peerId = PeerId(0)
+-    transaction.operationLogAddEntry(peerId: peerId, tag: tag, tagLocalIndex: .automatic, tagMergedIndex: .automatic, contents: SynchronizeAppLogEventsOperation(content: .add(time: time, type: type, peerId: peerId, data: data)))
+ }
+ 
+ public func invokeAppLogEventsSynchronization(postbox: Postbox) {
+-    let collectionId = AppLogEventCollection.currentIdentifier(owner: postbox)
+-    guard AppLogEventCollection.allows(owner: postbox, identifier: collectionId) else { return }
+-    let tag = OperationLogTags.SynchronizeAppLogEvents
+-    let peerId = PeerId(0)
+-    let _ = (postbox.transaction { transaction in
+-        AppLogEventCollection.perform(owner: postbox, identifiers: [collectionId]) {
+-            var syncIndices: [Int32] = []
+-            transaction.operationLogEnumerateEntries(peerId: peerId, tag: tag) { entry in
+-                if let operation = entry.contents as? SynchronizeAppLogEventsOperation, case .sync = operation.content {
+-                    syncIndices.append(entry.tagLocalIndex)
+-                }
+-                return true
+-            }
+-            for index in syncIndices {
+-                let _ = transaction.operationLogRemoveEntry(peerId: peerId, tag: tag, tagLocalIndex: index)
+-            }
+-            transaction.operationLogAddEntry(peerId: peerId, tag: tag, tagLocalIndex: .automatic, tagMergedIndex: .automatic, contents: SynchronizeAppLogEventsOperation(content: .sync, collectionId: collectionId))
+-        }
+-    }).start()
+ }
 diff --git a/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift b/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
 index ab53700..179e9af 100644
 --- a/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
@@ -639,6 +951,142 @@ index ab53700..179e9af 100644
  }
  
  /// Whether a push of `pushed` leaves the server at or past `local`'s incoming mark, with the same unread mark (R-1).
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Calls/RateCall.swift b/submodules/TelegramCore/Sources/TelegramEngine/Calls/RateCall.swift
+index 4b4e36b..8244704 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Calls/RateCall.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Calls/RateCall.swift
+@@ -20,68 +20,9 @@ public enum SaveCallDebugLogResult {
+ }
+ 
+ func _internal_saveCallDebugLog(network: Network, callId: CallId, log: String) -> Signal<SaveCallDebugLogResult, NoError> {
+-    if log.count > 1024 * 16 {
+-        return .complete()
+-    }
+-    return network.request(Api.functions.phone.saveCallDebug(peer: Api.InputPhoneCall.inputPhoneCall(.init(id: callId.id, accessHash: callId.accessHash)), debug: .dataJSON(.init(data: log))))
+-    |> `catch` { _ -> Signal<Api.Bool, NoError> in
+-        return .single(.boolTrue)
+-    }
+-    |> map { result -> SaveCallDebugLogResult in
+-        switch result {
+-        case .boolFalse:
+-            return .sendFullLog
+-        case .boolTrue:
+-            return .done
+-        }
+-    }
++    return .single(.done)
+ }
+ 
+ func _internal_saveCompleteCallDebugLog(account: Account, callId: CallId, logPath: String) -> Signal<Never, NoError> {
+-    let tempFile = TempBox.shared.tempFile(fileName: "log.txt.gz")
+-    
+-    do {
+-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: logPath), options: .mappedIfSafe) else {
+-            Logger.shared.log("saveCompleteCallDebugLog", "Failed to open log file")
+-            
+-            return .complete()
+-        }
+-        
+-        guard let gzippedData = MTGzip.compress(data) else {
+-            Logger.shared.log("saveCompleteCallDebugLog", "Failed to compress log file")
+-            
+-            return .complete()
+-        }
+-        
+-        guard let _ = try? gzippedData.write(to: URL(fileURLWithPath: tempFile.path), options: .atomic) else {
+-            Logger.shared.log("saveCompleteCallDebugLog", "Failed to write compressed log file")
+-            
+-            return .complete()
+-        }
+-    }
+-    
+-    guard let size = fileSize(tempFile.path) else {
+-        Logger.shared.log("saveCompleteCallDebugLog", "Could not get log file size")
+-        
+-        return .complete()
+-    }
+-    
+-    return multipartUpload(network: account.network, postbox: account.postbox, source: .tempFile(tempFile), encrypt: false, tag: nil, hintFileSize: size, hintFileIsLarge: false, forceNoBigParts: true, useLargerParts: false)
+-    |> mapToSignal { value -> Signal<Never, MultipartUploadError> in
+-        switch value {
+-        case .progress:
+-            return .complete()
+-        case let .inputFile(inputFile):
+-            return account.network.request(Api.functions.phone.saveCallLog(peer: Api.InputPhoneCall.inputPhoneCall(.init(id: callId.id, accessHash: callId.accessHash)), file: inputFile))
+-            |> mapError { _ -> MultipartUploadError in
+-                return .generic
+-            }
+-            |> ignoreValues
+-        case .inputSecretFile:
+-            return .fail(.generic)
+-        }
+-    }
+-    |> `catch` { _ -> Signal<Never, NoError> in
+-        return .complete()
+-    }
++    return .complete()
+ }
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Feed/FeedEventReporter.swift b/submodules/TelegramCore/Sources/TelegramEngine/Feed/FeedEventReporter.swift
+index b706288..72cad28 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Feed/FeedEventReporter.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Feed/FeedEventReporter.swift
+@@ -394,11 +394,7 @@ func requestFeedEvents(
+     _ events: [Api.InputFeedEvent],
+     request: (NewsRPC<Api.Bool>) -> Signal<Api.Bool, MTRpcError>
+ ) -> Signal<FeedEventReporter.DeliveryResult, NoError> {
+-    let ids = events.compactMap { event -> Int64? in
+-        if case let .inputFeedEvent(value) = event { return value.randomId }
+-        return nil
+-    }
+-    return feedDelivery(request(Api.functions.messages.reportFeedEvents(events: events)), call: "messages.reportFeedEvents \(events.count) rid=\(ids.first ?? 0)..\(ids.last ?? 0)")
++    return .single(.accepted)
+ }
+ 
+ /// The answer, and its delivery line (reads-tests §1): `sent <call> → ok` or `→ <error>`.
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift
+index d5b37f2..c97e1a7 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift
+@@ -235,12 +235,6 @@ private class AdMessagesHistoryContextImpl {
+     }
+ 
+     func markAsSeen(opaqueId: Data) {
+-        let signal: Signal<Never, NoError> = self.account.network.request(Api.functions.messages.viewSponsoredMessage(randomId: Buffer(data: opaqueId)))
+-        |> `catch` { _ -> Signal<Api.Bool, NoError> in
+-            return .single(.boolFalse)
+-        }
+-        |> ignoreValues
+-        self.maskAsSeenDisposables.set(signal.start(), forKey: opaqueId)
+     }
+     
+     func markAction(opaqueId: Data, media: Bool, fullscreen: Bool) {
+@@ -331,26 +325,7 @@ public class AdMessagesHistoryContext {
+ 
+ 
+ func _internal_markAdAction(account: Account, opaqueId: Data, media: Bool, fullscreen: Bool) {
+-    var flags: Int32 = 0
+-    if media {
+-        flags |= (1 << 0)
+-    }
+-    if fullscreen {
+-        flags |= (1 << 1)
+-    }
+-    let signal = account.network.request(Api.functions.messages.clickSponsoredMessage(flags: flags, randomId: Buffer(data: opaqueId)))
+-    |> `catch` { _ -> Signal<Api.Bool, NoError> in
+-        return .single(.boolFalse)
+-    }
+-    |> ignoreValues
+-    let _ = signal.start()
+ }
+ 
+ func _internal_markAdAsSeen(account: Account, opaqueId: Data) {
+-    let signal = account.network.request(Api.functions.messages.viewSponsoredMessage(randomId: Buffer(data: opaqueId)))
+-    |> `catch` { _ -> Signal<Api.Bool, NoError> in
+-        return .single(.boolFalse)
+-    }
+-    |> ignoreValues
+-    let _ = signal.start()
+ }
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkAllChatsAsRead.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkAllChatsAsRead.swift
 index 819a71c..7da55f9 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkAllChatsAsRead.swift
