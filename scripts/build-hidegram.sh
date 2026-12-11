@@ -65,7 +65,41 @@ if [ -f "$DST/Contents/PlugIns/TelegramShare.appex/Contents/Info.plist" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.nothide.Hidegram.TelegramShare" "$DST/Contents/PlugIns/TelegramShare.appex/Contents/Info.plist"
 fi
 
-SIGN_ID="${HIDEGRAM_SIGN_IDENTITY:--}"
+rewrite_xpcs() {
+    local dir="$1"
+    [ -d "$dir" ] || return 0
+    for xpc in "$dir"/*.xpc; do
+        [ -d "$xpc" ] || continue
+        local name plist old_id new_id old_name new_name
+        name="$(basename "$xpc" .xpc)"
+        case "$name" in
+            LoomCompileService|LoomCMSVerifier|CallsMediaHelper)
+                continue
+                ;;
+        esac
+        plist="$xpc/Contents/Info.plist"
+        old_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")"
+        new_id="${old_id/ru.keepcoder.Telegram./com.nothide.Hidegram.}"
+        /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $new_id" "$plist"
+        old_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$plist" 2>/dev/null || true)"
+        if [ -n "$old_name" ]; then
+            new_name="${old_name/Telegram/Hidegram}"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $new_name" "$plist"
+        fi
+    done
+}
+
+rewrite_xpcs "$DST/Contents/XPCServices"
+rewrite_xpcs "$DST/Contents/PlugIns/TelegramShare.appex/Contents/XPCServices"
+xattr -cr "$DST"
+
+SIGN_ID="${HIDEGRAM_SIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+    SIGN_ID="$(security find-identity -v -p codesigning | awk '/Apple Development:/ {print $2; exit}')"
+    if [ -z "$SIGN_ID" ] || ! codesign --force --sign "$SIGN_ID" "$DST/Contents/Frameworks/SharedCore.framework" >/dev/null 2>&1; then
+        SIGN_ID="-"
+    fi
+fi
 
 if [ -d "$DST/Contents/Frameworks/Sparkle.framework" ]; then
     find "$DST/Contents/Frameworks/Sparkle.framework" -type d \( -name "*.xpc" -o -name "*.app" \) -print0 | while IFS= read -r -d '' nested; do
