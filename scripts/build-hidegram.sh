@@ -99,15 +99,18 @@ xattr -cr "$DST"
 SIGN_ID="${HIDEGRAM_SIGN_IDENTITY:-}"
 if [ -z "$SIGN_ID" ]; then
     SIGN_ID="-"
-    while IFS= read -r candidate; do
+    PROBE="$(mktemp /tmp/hidegram-cert-probe.XXXXXX)"
+    cp "$DST/Contents/Helpers/TelegramUpdateDelta" "$PROBE"
+    for candidate in $(security find-identity -v -p codesigning | awk '/Apple Development:/ {print $2}'); do
         [ -n "$candidate" ] || continue
-        if codesign --force --sign "$candidate" "$DST/Contents/Frameworks/SharedCore.framework" >/dev/null 2>&1; then
-            if ! spctl -a -vvv "$DST/Contents/Frameworks/SharedCore.framework" 2>&1 | grep -q "CSSMERR_TP_CERT_REVOKED"; then
+        if codesign --force --sign "$candidate" "$PROBE" >/dev/null 2>&1; then
+            if spctl -a -t exec -vvv "$PROBE" 2>&1 | grep -q "origin=Apple Development:"; then
                 SIGN_ID="$candidate"
                 break
             fi
         fi
-    done < <(security find-identity -v -p codesigning | awk '/Apple Development:/ {print $2}')
+    done
+    rm -f "$PROBE"
 fi
 
 if [ -d "$DST/Contents/Frameworks/Sparkle.framework" ]; then
