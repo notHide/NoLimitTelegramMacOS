@@ -33,10 +33,7 @@ enum PollResultLoomLibrary {
     static func make(context: any AccountContextProtocol, message: Message, scrollToOption: Data?) -> Screen? {
         guard let poll = message.media.lazy.compactMap({ $0 as? TelegramMediaPoll }).first else { return nil }
         let results = context.engine.messages.pollResults(messageId: message.id, poll: poll)
-        let canCopy = context.account.postbox.peerView(id: message.id.peerId) |> map { view in
-            let peer = peerViewMainPeer(view) ?? message.peers[message.id.peerId]
-            return !message.flags.contains(.CopyProtected) && peer.map { !$0.isCopyProtected(cachedData: view.cachedData) } == true
-        }
+        let canCopy = Signal<Bool, NoError>.single(true)
         return make(
             context: context,
             poll: poll,

@@ -7,27 +7,8 @@ public enum CaptureProtectedMask {
         guard #available(macOS 10.15, *), let layer = view.layer else {
             return
         }
-        if !enabled {
-            if layer.mask is MaskLayer {
-                layer.mask = nil
-            }
-            return
-        }
-
-        let frame = CGRect(origin: .zero, size: view.bounds.size)
-        if let mask = layer.mask as? MaskLayer {
-            mask.frame = frame
-        } else if layer.mask == nil, let sample = Self.opaqueSample {
-            let mask = MaskLayer()
-            mask.preventsCapture = true
-            mask.videoGravity = .resize
-            mask.frame = frame
-            layer.mask = mask
-            if #available(macOS 14.0, *) {
-                mask.sampleBufferRenderer.enqueue(sample)
-            } else {
-                mask.enqueue(sample)
-            }
+        if layer.mask is MaskLayer {
+            layer.mask = nil
         }
     }
 

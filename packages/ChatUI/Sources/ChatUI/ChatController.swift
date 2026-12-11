@@ -992,21 +992,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
             self.peerView.set(context.account.viewTracker.peerView(peerId) |> map {Optional($0)})
         }
 
-        let isSavedMessagesThread = self.mode.isSavedMessagesThread
-        let copyProtectionEnabled = self.peerView.get()
-        |> map { view -> Bool in
-            guard !isSavedMessagesThread,
-                  let view = view as? PeerView,
-                  let peer = view.peers[view.peerId] else {
-                return false
-            }
-            if let cachedUserData = view.cachedData as? CachedUserData {
-                return cachedUserData.flags.contains(.copyProtectionEnabled) || cachedUserData.flags.contains(.myCopyProtectionEnabled)
-            }
-            return peer.isCopyProtectionEnabled
-        }
-        |> distinctUntilChanged
-        |> deliverOnMainQueue
+        let copyProtectionEnabled = Signal<Bool, NoError>.single(false)
         presentationDisposable.add(copyProtectionEnabled.start(next: { [weak self] enabled in
             self?.genericView.updateCopyProtection(enabled)
         }))
@@ -1512,6 +1498,19 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
             }
         }
         |> SwiftSignalKit.queue
+        let blockedPeersContext = context.blockedPeersContext
+        let blockedPeerIds: Signal<Set<PeerId>, NoError> = .single(Set()) |> then(
+            blockedPeersContext.state
+            |> deliverOnMainQueue
+            |> map { state -> Set<PeerId> in
+                if state.canLoadMore && !state.isLoadingMore {
+                    blockedPeersContext.loadMore()
+                }
+                return Set(state.peers.map { $0.peerId })
+            }
+            |> distinctUntilChanged
+        )
+        let historyPeerViewWithBlocked = combineLatest(queue: queue, historyPeerView, blockedPeerIds)
         let historyTheme = coalescedOnMainTurn(combineLatest(queue: .mainQueue(), appearanceSignal, historyUiState))
         let historyOverlay: Signal<HistoryOverlay, NoError> = stateValue.get() |> filter { $0.presentationResolved } |> map { HistoryOverlay($0) } |> distinctUntilChanged
         let structuralGeneration = Atomic<Int>(value: 0)
@@ -1530,7 +1529,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                                                   updatingMedia,
                                                   adMessages,
                                                   reactions,
-                                                  historyPeerView,
+                                                  historyPeerViewWithBlocked,
                                                   recommendedChannels
     ) |> map { values in
             (structuralGeneration.modify { $0 + 1 }, values)
@@ -1541,7 +1540,8 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
         let liveEdgeHeldBack = self.liveEdgeHeldBack
         let historyViewTransition = combineLatest(queue: queue, historyStructure, historyOverlay, liveEdgeHeldBack.get()) |> mapToQueue { structure, overlay, heldBack -> Signal<(ChatHistoryTransition, ChatHistoryCombinedInitialData, Bool, ChatHistoryView, ChatHistoryOpeningPosition?), NoError> in
             let (generation, values) = structure
-            let ((historyGenerationValue, historyAndAnimatedEmoji), historyTheme, maxReadIndex, searchState, messageEffects, savedMessageTags, customChannelDiscussionReadState, customThreadOutgoingReadState, updatingMedia, adMessages, reactions, peerView, recommendedChannels) = values
+            let ((historyGenerationValue, historyAndAnimatedEmoji), historyTheme, maxReadIndex, searchState, messageEffects, savedMessageTags, customChannelDiscussionReadState, customThreadOutgoingReadState, updatingMedia, adMessages, reactions, peerViewAndBlocked, recommendedChannels) = values
+            let (peerView, blockedPeerIds) = peerViewAndBlocked
             let (appearance, uiState) = historyTheme
             let previousOverlayStep = lastOverlayStep.swap((generation, overlay))
             let overlayChangedIds = previousOverlayStep.flatMap { $0.generation == generation ? overlay.changedIds(from: $0.overlay) : nil }
@@ -1741,7 +1741,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                     let project: (ChatHistoryViewPatch.Slice) -> [ChatWrappedEntry] = { slice in
                         let atStart = slice.atStart
                         let atEnd = slice.atEnd
-                        return messageEntries(slice.entries, location: chatLocation, maxReadIndex: view.isAnchorOnlyWhileLoading || hiddenChatsFloor != nil ? nil : shownReadIndex, dayGrouping: customChatContents == nil, renderType: chatTheme.bubbled && !plainContent ? .bubble : .list, includeBottom: atEnd, timeDifference: timeDifference, ranks: ranks, pollAnswersLoading: pollAnswersLoading, threadLoading: threadLoading, groupingPhotos: true, autoplayMedia: initialData.autoplayMedia, searchState: searchState, animatedEmojiStickers: bigEmojiEnabled ? animatedEmojiStickers : [:], topFixedMessages: atStart ? topMessages : nil, customChannelDiscussionReadState: customChannelDiscussionReadState, customThreadOutgoingReadState: customThreadOutgoingReadState, addRepliesHeader: atStart && peerId == repliesPeerId && view.earlierId == nil, addWelcomeMessagesHeader: atStart && customChatContents?.kind == .welcomeMessages, updatingMedia: updatingMedia, adMessage: atEnd ? ads.fixed : nil, dynamicAdMessages: atEnd ? ads.opportunistic : [], chatTheme: chatTheme, reactions: reactions, transribeState: overlay.transribe, useLocalVoiceTranscription: uiState.useLocalVoiceTranscription, localVoiceTranscriptions: uiState.localVoiceTranscriptions, topicCreatorId: uiState.topicCreatorId, mediaRevealed: overlay.mediaRevealed, translate: uiState.translate, storyState: uiState.storyState, peerStoryStats: view.peerStoryStats, cachedData: peerView?.cachedData, peer: peer, holeLater: atEnd && view.holeLater, holeEarlier: atStart && hiddenChatsFloor == nil && view.holeEarlier, recommendedChannels: atEnd ? recommendedChannels : nil, includeJoin: atEnd && includeJoin, earlierId: atStart && hiddenChatsFloor == nil ? view.earlierId : nil, laterId: atEnd ? view.laterId : nil, automaticDownload: initialData.autodownloadSettings, savedMessageTags: savedMessageTags, contentSettings: context.contentSettings, codeSyntaxData: uiState.codeSyntaxes.values, messageEffects: messageEffects, factCheckRevealed: overlay.factCheck, solutionRevealed: overlay.solutionRevealed, quoteRevealed: uiState.quoteRevealed, detailsExpanded: uiState.detailsExpanded, peerStatus: uiState.peerStatus, commonGroups: uiState.commonGroups, monoforumState: uiState.monoforumState, accountPeerId: context.peerId, contentConfig: context.contentConfig, walletFiatRate: uiState.walletFiatRate).map { entry in
+                        return messageEntries(slice.entries, location: chatLocation, maxReadIndex: view.isAnchorOnlyWhileLoading || hiddenChatsFloor != nil ? nil : shownReadIndex, dayGrouping: customChatContents == nil, renderType: chatTheme.bubbled && !plainContent ? .bubble : .list, includeBottom: atEnd, timeDifference: timeDifference, ranks: ranks, pollAnswersLoading: pollAnswersLoading, threadLoading: threadLoading, groupingPhotos: true, autoplayMedia: initialData.autoplayMedia, searchState: searchState, animatedEmojiStickers: bigEmojiEnabled ? animatedEmojiStickers : [:], topFixedMessages: atStart ? topMessages : nil, customChannelDiscussionReadState: customChannelDiscussionReadState, customThreadOutgoingReadState: customThreadOutgoingReadState, addRepliesHeader: atStart && peerId == repliesPeerId && view.earlierId == nil, addWelcomeMessagesHeader: atStart && customChatContents?.kind == .welcomeMessages, updatingMedia: updatingMedia, adMessage: atEnd ? ads.fixed : nil, dynamicAdMessages: atEnd ? ads.opportunistic : [], chatTheme: chatTheme, reactions: reactions, transribeState: overlay.transribe, useLocalVoiceTranscription: uiState.useLocalVoiceTranscription, localVoiceTranscriptions: uiState.localVoiceTranscriptions, topicCreatorId: uiState.topicCreatorId, mediaRevealed: overlay.mediaRevealed, translate: uiState.translate, storyState: uiState.storyState, peerStoryStats: view.peerStoryStats, cachedData: peerView?.cachedData, peer: peer, holeLater: atEnd && view.holeLater, holeEarlier: atStart && hiddenChatsFloor == nil && view.holeEarlier, recommendedChannels: atEnd ? recommendedChannels : nil, includeJoin: atEnd && includeJoin, earlierId: atStart && hiddenChatsFloor == nil ? view.earlierId : nil, laterId: atEnd ? view.laterId : nil, automaticDownload: initialData.autodownloadSettings, savedMessageTags: savedMessageTags, contentSettings: context.contentSettings, codeSyntaxData: uiState.codeSyntaxes.values, messageEffects: messageEffects, factCheckRevealed: overlay.factCheck, solutionRevealed: overlay.solutionRevealed, quoteRevealed: uiState.quoteRevealed, detailsExpanded: uiState.detailsExpanded, peerStatus: uiState.peerStatus, commonGroups: uiState.commonGroups, monoforumState: uiState.monoforumState, accountPeerId: context.peerId, contentConfig: context.contentConfig, walletFiatRate: uiState.walletFiatRate, blockedPeerIds: blockedPeerIds).map { entry in
                         if customChatContents?.kind.isAIAssistant == true, entry.renderType == .list, let message = entry.message, !message.flags.contains(.Incoming) {
                             return entry.withUpdatedRenderType(.bubble)
                         }

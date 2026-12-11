@@ -18,37 +18,22 @@ public final class ApiEnvironment {
     
     
     public static var containerURL: URL? {
-        let appGroupName = ApiEnvironment.group
-        let containerUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)?.appendingPathComponent(prefix)
-        if let containerUrl = containerUrl {
-            try? FileManager.default.createDirectory(at: containerUrl, withIntermediateDirectories: true, attributes: nil)
-            return containerUrl
+        guard let containerUrl = legacyContainerURL?.appendingPathComponent(prefix) else {
+            return nil
         }
-        return nil
+        try? FileManager.default.createDirectory(at: containerUrl, withIntermediateDirectories: true, attributes: nil)
+        return containerUrl
     }
     
     public static func migrate() {
-        if isolatedTestProfile != nil {
-            return
-        }
-        if let containerURL = containerURL, let legacy = legacyContainerURL, let sequence = FileManager.default.enumerator(atPath: legacy.path) {
-            let contents = try? FileManager.default.contentsOfDirectory(at: containerURL, includingPropertiesForKeys: nil, options: [])
-            if let contents = contents, !contents.isEmpty {
-                return
-            }
-            for value in sequence {
-                if let value = value as? String {
-                    if !prefixList.contains(value) && !value.hasPrefix("debug-") {
-                        try? FileManager.default.moveItem(at: legacy.appendingPathComponent(value), to: containerURL.appendingPathComponent(value))
-                    }
-                }
-            }
-        }
     }
     
     public static var legacyContainerURL: URL? {
-        let appGroupName = ApiEnvironment.group
-        let containerUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
+        guard let supportUrl = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let containerUrl = supportUrl.appendingPathComponent("Hidegram", isDirectory: true)
+        try? FileManager.default.createDirectory(at: containerUrl, withIntermediateDirectories: true, attributes: nil)
         return containerUrl
     }
     
@@ -77,31 +62,18 @@ public final class ApiEnvironment {
     }
 
     public static var keychainScope: String? {
-        let prefix = ApiEnvironment.prefix
-        return prefix == "debug" || prefix.hasPrefix("debug-") ? prefix : nil
+        return ApiEnvironment.prefix
     }
 
     public static var prefixList:[String] {
-        return ["debug", "stable", "appstore", "beta"]
+        return ["debug", "stable", "appstore", "beta", "hidegram"]
     }
     
     public static var prefix: String {
-        var prefix: String = ""
-        switch Configuration.value(for: .source) {
-        case "DEBUG":
-            if let profile = isolatedTestProfile {
-                prefix = "debug-" + profile
-            } else {
-                prefix = "debug"
-            }
-        case "STABLE":
-            prefix = "stable"
-        case "APP_STORE":
-            prefix = "appstore"
-        default:
-            prefix = "beta"
+        if let profile = isolatedTestProfile {
+            return "debug-" + profile
         }
-        return prefix
+        return "hidegram"
     }
     
     public static var version: String {

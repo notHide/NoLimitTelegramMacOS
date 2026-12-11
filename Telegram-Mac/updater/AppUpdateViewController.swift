@@ -2105,6 +2105,10 @@ private func applyPendingUpdaterSource() {
 }
 
 func updater_resetWithUpdaterSource(_ source: UpdaterSource, force: Bool = true) {
+    return
+}
+
+private func updater_resetWithUpdaterSource_disabled(_ source: UpdaterSource, force: Bool = true) {
     #if DEBUG
     guard ProcessInfo.processInfo.environment["TG_DEBUG_UPDATES"] == "1" else {
         return
