@@ -267,200 +267,84 @@ index 7256668..c9270ea 100644
              self.onlineTimer?.invalidate()
              self.onlineTimer = nil
 diff --git a/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift b/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
-index b05d265..bbff649 100644
+index b05d265c2f..61896eee45 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
 +++ b/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
-@@ -223,154 +223,52 @@ func managedReadReactionOrPollVoteActions(postbox: Postbox, network: Network, st
+@@ -222,7 +222,40 @@ func managedReadReactionOrPollVoteActions(postbox: Postbox, network: Network, st
+     }
  }
  
++private func messageHasProtectedConsumableContent(transaction: Transaction, id: MessageId) -> Bool {
++    guard let message = transaction.getMessage(id), message.flags.contains(.Incoming) else {
++        return false
++    }
++    for attribute in message.attributes {
++        if attribute is ConsumableContentMessageAttribute || attribute is AutoremoveTimeoutMessageAttribute || attribute is AutoclearTimeoutMessageAttribute {
++            return true
++        }
++    }
++    return false
++}
++
  private func synchronizeConsumeMessageContents(transaction: Transaction, postbox: Postbox, network: Network, stateManager: AccountStateManager, id: MessageId) -> Signal<Void, NoError> {
--    if id.peerId.namespace == Namespaces.Peer.CloudUser || id.peerId.namespace == Namespaces.Peer.CloudGroup {
--        return requestRetryingTransientErrors(network.request(Api.functions.messages.readMessageContents(id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "messages.readMessageContents" })
--            |> map(Optional.init)
--            |> `catch` { _ -> Signal<Api.messages.AffectedMessages?, NoError> in
--                return .single(nil)
--            }
--            |> mapToSignal { result -> Signal<Void, NoError> in
--                if let result = result {
--                    switch result {
--                        case let .affectedMessages(affectedMessagesData):
--                            let (pts, ptsCount) = (affectedMessagesData.pts, affectedMessagesData.ptsCount)
--                            stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
--                    }
--                }
--                return postbox.transaction { transaction -> Void in
--                    acknowledgeMessageCounterRead(transaction: transaction, id: id)
--                    transaction.setPendingMessageAction(type: .consumeUnseenPersonalMessage, id: id, action: nil)
--                    transaction.updateMessage(id, update: { currentMessage in
--                        var storeForwardInfo: StoreMessageForwardInfo?
--                        if let forwardInfo = currentMessage.forwardInfo {
--                            storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
--                        }
--                        var attributes = currentMessage.attributes
--                        loop: for j in 0 ..< attributes.count {
--                            if let attribute = attributes[j] as? ConsumablePersonalMentionMessageAttribute, !attribute.consumed {
--                                attributes[j] = ConsumablePersonalMentionMessageAttribute(consumed: true, pending: false)
--                                break loop
--                            }
--                        }
--                        let updatedTags = currentMessage.tags
--                        return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
--                    })
-+    return postbox.transaction { transaction -> Void in
-+        acknowledgeMessageCounterRead(transaction: transaction, id: id)
-+        transaction.setPendingMessageAction(type: .consumeUnseenPersonalMessage, id: id, action: nil)
-+        transaction.updateMessage(id, update: { currentMessage in
-+            var storeForwardInfo: StoreMessageForwardInfo?
-+            if let forwardInfo = currentMessage.forwardInfo {
-+                storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
-+            }
-+            var attributes = currentMessage.attributes
-+            loop: for j in 0 ..< attributes.count {
-+                if let attribute = attributes[j] as? ConsumablePersonalMentionMessageAttribute, !attribute.consumed {
-+                    attributes[j] = ConsumablePersonalMentionMessageAttribute(consumed: true, pending: false)
-+                    break loop
-                 }
-             }
--    } else if id.peerId.namespace == Namespaces.Peer.CloudChannel {
--        if let peer = transaction.getPeer(id.peerId), let inputChannel = apiInputChannel(peer) {
--            return requestRetryingTransientErrors(network.request(Api.functions.channels.readMessageContents(channel: inputChannel, id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "channels.readMessageContents" })
--                |> `catch` { _ -> Signal<Api.Bool, NoError> in
--                    return .single(.boolFalse)
--                } |> mapToSignal { result -> Signal<Void, NoError> in
--                    return postbox.transaction { transaction -> Void in
--                        acknowledgeMessageCounterRead(transaction: transaction, id: id)
--                        transaction.setPendingMessageAction(type: .consumeUnseenPersonalMessage, id: id, action: nil)
--                        transaction.updateMessage(id, update: { currentMessage in
--                            var storeForwardInfo: StoreMessageForwardInfo?
--                            if let forwardInfo = currentMessage.forwardInfo {
--                                storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
--                            }
--                            var attributes = currentMessage.attributes
--                            loop: for j in 0 ..< attributes.count {
--                                if let attribute = attributes[j] as? ConsumablePersonalMentionMessageAttribute, !attribute.consumed {
--                                    attributes[j] = ConsumablePersonalMentionMessageAttribute(consumed: true, pending: false)
--                                    break loop
--                                }
--                            }
--                            let updatedTags = currentMessage.tags
--                            return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
--                        })
--                    }
--                }
--        } else {
--            return .complete()
--        }
--    } else {
--        return .complete()
-+            let updatedTags = currentMessage.tags
-+            return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
-+        })
-     }
++    if messageHasProtectedConsumableContent(transaction: transaction, id: id) {
++        return postbox.transaction { transaction -> Void in
++            acknowledgeMessageCounterRead(transaction: transaction, id: id)
++            transaction.setPendingMessageAction(type: .consumeUnseenPersonalMessage, id: id, action: nil)
++            transaction.updateMessage(id, update: { currentMessage in
++                var storeForwardInfo: StoreMessageForwardInfo?
++                if let forwardInfo = currentMessage.forwardInfo {
++                    storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
++                }
++                var attributes = currentMessage.attributes
++                loop: for j in 0 ..< attributes.count {
++                    if let attribute = attributes[j] as? ConsumablePersonalMentionMessageAttribute, !attribute.consumed {
++                        attributes[j] = ConsumablePersonalMentionMessageAttribute(consumed: true, pending: false)
++                        break loop
++                    }
++                }
++                let updatedTags = currentMessage.tags
++                return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
++            })
++        }
++    }
+     if id.peerId.namespace == Namespaces.Peer.CloudUser || id.peerId.namespace == Namespaces.Peer.CloudGroup {
+         return requestRetryingTransientErrors(network.request(Api.functions.messages.readMessageContents(id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "messages.readMessageContents" })
+             |> map(Optional.init)
+@@ -292,6 +325,33 @@ private func synchronizeConsumeMessageContents(transaction: Transaction, postbox
  }
  
  private func synchronizeReadMessageReactionsOrPollVotes(transaction: Transaction, postbox: Postbox, network: Network, stateManager: AccountStateManager, id: MessageId) -> Signal<Void, NoError> {
--    if id.peerId.namespace == Namespaces.Peer.CloudUser || id.peerId.namespace == Namespaces.Peer.CloudGroup {
--        return requestRetryingTransientErrors(network.request(Api.functions.messages.readMessageContents(id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "messages.readMessageContents" })
--        |> map(Optional.init)
--        |> `catch` { _ -> Signal<Api.messages.AffectedMessages?, NoError> in
--            return .single(nil)
--        }
--        |> mapToSignal { result -> Signal<Void, NoError> in
--            if let result = result {
--                switch result {
--                    case let .affectedMessages(affectedMessagesData):
--                        let (pts, ptsCount) = (affectedMessagesData.pts, affectedMessagesData.ptsCount)
--                        stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
-+    return postbox.transaction { transaction -> Void in
-+        acknowledgeMessageCounterRead(transaction: transaction, id: id)
-+        transaction.setPendingMessageAction(type: .readReactionOrPollVote, id: id, action: nil)
-+        transaction.updateMessage(id, update: { currentMessage in
-+            var storeForwardInfo: StoreMessageForwardInfo?
-+            if let forwardInfo = currentMessage.forwardInfo {
-+                storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
-+            }
-+            var attributes = currentMessage.attributes
-+            loop: for j in 0 ..< attributes.count {
-+                if let attribute = attributes[j] as? ReactionsMessageAttribute, attribute.hasUnseen {
-+                    attributes[j] = attribute.withAllSeen()
-+                    break loop
-                 }
-             }
--            return postbox.transaction { transaction -> Void in
--                acknowledgeMessageCounterRead(transaction: transaction, id: id)
--                transaction.setPendingMessageAction(type: .readReactionOrPollVote, id: id, action: nil)
--                transaction.updateMessage(id, update: { currentMessage in
--                    var storeForwardInfo: StoreMessageForwardInfo?
--                    if let forwardInfo = currentMessage.forwardInfo {
--                        storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
--                    }
--                    var attributes = currentMessage.attributes
--                    loop: for j in 0 ..< attributes.count {
--                        if let attribute = attributes[j] as? ReactionsMessageAttribute, attribute.hasUnseen {
--                            attributes[j] = attribute.withAllSeen()
--                            break loop
--                        }
--                    }
--                    var media = currentMessage.media
--                    loop: for j in 0 ..< media.count {
--                        if let poll = media[j] as? TelegramMediaPoll {
--                            media[j] = poll.withoutUnreadResults()
--                        }
--                    }
--                    
--                    let updatedTags = currentMessage.tags
--                    return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: media))
--                })
--            }
--        }
--    } else if id.peerId.namespace == Namespaces.Peer.CloudChannel {
--        if let peer = transaction.getPeer(id.peerId), let inputChannel = apiInputChannel(peer) {
--            return requestRetryingTransientErrors(network.request(Api.functions.channels.readMessageContents(channel: inputChannel, id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "channels.readMessageContents" })
--            |> `catch` { _ -> Signal<Api.Bool, NoError> in
--                return .single(.boolFalse)
--            }
--            |> mapToSignal { result -> Signal<Void, NoError> in
--                return postbox.transaction { transaction -> Void in
--                    acknowledgeMessageCounterRead(transaction: transaction, id: id)
--                    transaction.setPendingMessageAction(type: .readReactionOrPollVote, id: id, action: nil)
--                    transaction.updateMessage(id, update: { currentMessage in
--                        var storeForwardInfo: StoreMessageForwardInfo?
--                        if let forwardInfo = currentMessage.forwardInfo {
--                            storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
--                        }
--                        var attributes = currentMessage.attributes
--                        loop: for j in 0 ..< attributes.count {
--                            if let attribute = attributes[j] as? ReactionsMessageAttribute, attribute.hasUnseen {
--                                attributes[j] = attribute.withAllSeen()
--                                break loop
--                            }
--                        }
--                        var media = currentMessage.media
--                        loop: for j in 0 ..< media.count {
--                            if let poll = media[j] as? TelegramMediaPoll {
--                                media[j] = poll.withoutUnreadResults()
--                            }
--                        }
--                        let updatedTags = currentMessage.tags
--                        return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: media))
--                    })
-+            var media = currentMessage.media
-+            loop: for j in 0 ..< media.count {
-+                if let poll = media[j] as? TelegramMediaPoll {
-+                    media[j] = poll.withoutUnreadResults()
-                 }
-             }
--        } else {
--            return .complete()
--        }
--    } else {
--        return .complete()
-+            let updatedTags = currentMessage.tags
-+            return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: media))
-+        })
-     }
- }
- 
++    if messageHasProtectedConsumableContent(transaction: transaction, id: id) {
++        return postbox.transaction { transaction -> Void in
++            acknowledgeMessageCounterRead(transaction: transaction, id: id)
++            transaction.setPendingMessageAction(type: .readReactionOrPollVote, id: id, action: nil)
++            transaction.updateMessage(id, update: { currentMessage in
++                var storeForwardInfo: StoreMessageForwardInfo?
++                if let forwardInfo = currentMessage.forwardInfo {
++                    storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
++                }
++                var attributes = currentMessage.attributes
++                loop: for j in 0 ..< attributes.count {
++                    if let attribute = attributes[j] as? ReactionsMessageAttribute, attribute.hasUnseen {
++                        attributes[j] = attribute.withAllSeen()
++                        break loop
++                    }
++                }
++                var media = currentMessage.media
++                loop: for j in 0 ..< media.count {
++                    if let poll = media[j] as? TelegramMediaPoll {
++                        media[j] = poll.withoutUnreadResults()
++                    }
++                }
++                let updatedTags = currentMessage.tags
++                return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: media))
++            })
++        }
++    }
+     if id.peerId.namespace == Namespaces.Peer.CloudUser || id.peerId.namespace == Namespaces.Peer.CloudGroup {
+         return requestRetryingTransientErrors(network.request(Api.functions.messages.readMessageContents(id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "messages.readMessageContents" })
+         |> map(Optional.init)
 diff --git a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift b/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
 index e8e0887..6f82d4b 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
@@ -708,45 +592,6 @@ index 8709b8c..1709d22 100644
 -    }
 +    return .complete()
  }
-diff --git a/submodules/TelegramCore/Sources/State/MessageCounterExecutors.swift b/submodules/TelegramCore/Sources/State/MessageCounterExecutors.swift
-index 4a36064..97dcd8a 100644
---- a/submodules/TelegramCore/Sources/State/MessageCounterExecutors.swift
-+++ b/submodules/TelegramCore/Sources/State/MessageCounterExecutors.swift
-@@ -536,33 +536,7 @@ func messageCounterStoredReadAll(transaction: Transaction, key: MessageCounterKe
- /// thread (a topic's `top_msg_id`; a monoforum thread's saved peer, which only the reactions' request carries). Nil when
- /// the chat cannot be addressed, or for a monoforum thread's mentions (it keeps none).
- func messageCounterReadAllRequest(transaction: Transaction, network: Network, key: MessageCounterKey) -> Signal<Api.messages.AffectedHistory, MTRpcError>? {
--    guard let peer = transaction.getPeer(key.peerId), let inputPeer = apiInputPeer(peer) else {
--        return nil
--    }
--    var flags: Int32 = 0
--    var topMsgId: Int32?
--    var savedPeerId: Api.InputPeer?
--    if let threadId = key.threadId {
--        if peer.isMonoForum {
--            if key.kind == .mention {
--                return nil
--            }
--            if let subPeerId = transaction.getPeer(PeerId(threadId)).flatMap(apiInputPeer) {
--                flags |= 1 << 1
--                savedPeerId = subPeerId
--            }
--        } else {
--            flags |= 1 << 0
--            topMsgId = Int32(clamping: threadId)
--        }
--    }
--    if key.kind == .mention {
--        return network.request(Api.functions.messages.readMentions(flags: flags, peer: inputPeer, topMsgId: topMsgId))
--    } else if key.kind == .reaction {
--        return network.request(Api.functions.messages.readReactions(flags: flags, peer: inputPeer, topMsgId: topMsgId, savedPeerId: savedPeerId))
--    } else {
--        return network.request(Api.functions.messages.readPollVotes(flags: flags, peer: inputPeer, topMsgId: topMsgId))
--    }
-+    return nil
- }
- 
- /// A read-all answer's pts: a channel's is the channel's, any other chat's the account's.
 diff --git a/submodules/TelegramCore/Sources/State/PendingThreadReads.swift b/submodules/TelegramCore/Sources/State/PendingThreadReads.swift
 index 645c51d..16b3e22 100644
 --- a/submodules/TelegramCore/Sources/State/PendingThreadReads.swift
