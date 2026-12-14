@@ -1923,3 +1923,110 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxRea
 -        HidegramReadSync.capture(transaction, id: cloudTop.id)
 +        HidegramReadRoute.localInbox(transaction, id: cloudTop.id, explicitTop: true)
      }
+diff --git a/submodules/Postbox/Sources/MessageHistoryReadStateTable.swift b/submodules/Postbox/Sources/MessageHistoryReadStateTable.swift
+--- a/submodules/Postbox/Sources/MessageHistoryReadStateTable.swift
++++ b/submodules/Postbox/Sources/MessageHistoryReadStateTable.swift
+@@ -280,3 +280,4 @@
+                     if let topMessageId = topMessageId {
+-                        readsEverything = messageId.id == topMessageId.0 || topMessageId.1 || (interactive && messageId.id > topMessageId.0 && messageId.id >= maxKnownId && messageId.id >= maxIncomingReadId)
++                        readsEverything = messageId.id >= maxIncomingReadId && messageId.id >= maxKnownId &&
++                            (messageId.id == topMessageId.0 || (interactive && messageId.id > topMessageId.0))
+                     }
+@@ -290,1 +291,4 @@
++                        if let topMessageId, messageId.id == topMessageId.0, messageId.id < maxKnownId {
++                            holes = true
++                        }
+                         if readsEverything {
+@@ -299,3 +303,1 @@
+-                        // Never below the local mark: an older incoming read (here when the top message is outgoing and
+-                        // something is unread) recounts, but lowering the mark lost the user's read (TelegramCore's M6).
+                         states.namespaces[messageId.namespace] = .idBased(maxIncomingReadId: max(maxIncomingReadId, messageId.id), maxOutgoingReadId: maxOutgoingReadId, maxKnownId: maxKnownId, count: max(0, count - Int32(deltaCount)), markedUnread: false)
+diff --git a/submodules/Postbox/Tests/MessageHistoryReadStateTableTests.swift b/submodules/Postbox/Tests/MessageHistoryReadStateTableTests.swift
+--- a/submodules/Postbox/Tests/MessageHistoryReadStateTableTests.swift
++++ b/submodules/Postbox/Tests/MessageHistoryReadStateTableTests.swift
+@@ -171,4 +171,20 @@
+-    /// An incoming read older than the local mark, arriving while the chat's top message is outgoing and something is
+-    /// unread, recounts the unread messages but keeps the local mark: lowering it lost the user's read (M6's truth
+-    /// sessions; the queued push was replaced by a validation that found the server at the older mark).
++    func testStoredTopBelowDialogTopPreservesUncachedUnreadMessages() {
++        for interactive in [true, false] {
++            self.setServerTopUnstored(count: 3)
++            let (state, validate) = self.fixture.transaction { _, _ in
++                self.fixture.readStateTable.applyIncomingMaxReadId(MessageId(peerId: self.peer, namespace: self.namespace, id: 11), incomingStatsInRange: { _, _, _ in (1, false) }, topMessageId: (11, false), interactive: interactive)
++            }
++            XCTAssertEqual(state?.states.first?.1.count, 2)
++            XCTAssertTrue(validate)
++        }
++    }
++
++    func testOutgoingTopDoesNotReadInterveningIncomingMessages() {
++        self.setServerTopUnstored(count: 2)
++        let (state, _) = self.fixture.transaction { _, _ in
++            self.fixture.readStateTable.applyIncomingMaxReadId(MessageId(peerId: self.peer, namespace: self.namespace, id: 11), incomingStatsInRange: { _, _, _ in (1, false) }, topMessageId: (13, true))
++        }
++        XCTAssertEqual(state?.states.first?.1.count, 1)
++    }
++
+     func testAnOlderIncomingReadNeverLowersTheLocalMark() {
+@@ -183,7 +199,7 @@
+-        guard case let .idBased(maxIncomingReadId, _, _, count, _)? = state?.states.first(where: { $0.0 == self.namespace })?.1 else {
+-            XCTFail("no read state")
+-            return
+-        }
+-        XCTAssertEqual(maxIncomingReadId, 25, "an older incoming read lowered the local mark")
+-        XCTAssertEqual(count, 0)
++        XCTAssertNil(state)
++        XCTAssertEqual(self.storedUnreadCount(), 1)
++        let stored = self.fixture.transaction { _, _ in
++            self.fixture.readStateTable.getCombinedState(self.peer)
++        }
++        XCTAssertEqual(stored?.states.first?.1, .idBased(maxIncomingReadId: 25, maxOutgoingReadId: 0, maxKnownId: 30, count: 1, markedUnread: false))
+     }
+diff --git a/submodules/TelegramCore/Sources/State/Core/SyncCoreReadStateExecutors.swift b/submodules/TelegramCore/Sources/State/Core/SyncCoreReadStateExecutors.swift
+--- a/submodules/TelegramCore/Sources/State/Core/SyncCoreReadStateExecutors.swift
++++ b/submodules/TelegramCore/Sources/State/Core/SyncCoreReadStateExecutors.swift
+@@ -340,7 +340,3 @@
+                 }
+-                // A push queued to sync after it (`thenSync`: a writer that kept the local mark over an answer it could not
+-                // vouch for, the account reset among them) is validated once the server has it, as the old path's
+-                // synchronizer does (`pushPeerReadState`, then `validatePeerReadState`): the validation goes back to the
+-                // machine as the store's operation (`testAPushQueuedToSyncAfterItIsValidatedOnceItCommits`).
+-                if case .Push(_, true)? = transaction.getIncomingReadStateSynchronizationOperation(peerId) {
++                if hidegramValidateBroadcastPush(transaction: transaction, peerId: peerId, namespace: namespace, pushed: pushed) {
+                     transaction.setNeedsIncomingReadStateSynchronization(peerId)
+diff --git a/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift b/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
+--- a/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
++++ b/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
+@@ -298,3 +298,4 @@
+               case .Push? = transaction.getIncomingReadStateSynchronizationOperation(peerId),
+-              transaction.getPeerReadStates(peerId)?.first(where: { $0.0 == namespace })?.1 == readState,
++              case let .idBased(currentMark, _, _, _, false)? = transaction.getPeerReadStates(peerId)?.first(where: { $0.0 == namespace })?.1,
++              currentMark == mark,
+               HidegramReadRoute.classify(transaction, id: id, thread: nil) == .telegram,
+@@ -315,2 +316,9 @@
+     }
++}
++
++func hidegramValidateBroadcastPush(transaction: Transaction, peerId: PeerId, namespace: MessageId.Namespace, pushed: PeerReadState) -> Bool {
++    guard case .Push(_, true)? = transaction.getIncomingReadStateSynchronizationOperation(peerId),
++          case let .idBased(mark, _, _, _, false) = pushed else { return false }
++    let id = MessageId(peerId: peerId, namespace: namespace, id: mark)
++    return HidegramReadRoute.classify(transaction, id: id, thread: nil) == .telegram
+ }
+@@ -378,3 +386,7 @@
+                     if currentReadState.count == namespaceAndReadState.1.count && pushedReadStateCoversLocalMark(local: currentReadState, pushed: namespaceAndReadState.1) {
+-                        transaction.confirmSynchronizedIncomingReadState(peerId)
++                        if hidegramValidateBroadcastPush(transaction: transaction, peerId: peerId, namespace: namespace, pushed: namespaceAndReadState.1) {
++                            transaction.setNeedsIncomingReadStateSynchronization(peerId)
++                        } else {
++                            transaction.confirmSynchronizedIncomingReadState(peerId)
++                        }
+                         return nil
+@@ -420,5 +432,4 @@
+             signal = signal
+-            |> then(pushPeerReadState(network: network, postbox: postbox, stateManager: stateManager, peerId: peerId, willValidate: validate))
+-        }
+-        if validate {
++            |> then(pushPeerReadState(network: network, postbox: postbox, stateManager: stateManager, peerId: peerId, willValidate: false))
++        } else if validate {
+             signal = signal
