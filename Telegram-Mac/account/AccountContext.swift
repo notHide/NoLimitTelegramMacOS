@@ -903,6 +903,12 @@ final class AccountContext {
         
         
         let isLocked = (NSApp.delegate as? AppDelegate)?.passlock ?? .single(false)
+        if !isExternal && !isSupport {
+            self.updateKeyWindow()
+            let foreground = combineLatest(queue: .mainQueue(), self.isKeyWindow, isLocked)
+            |> map { key, locked in key && !locked }
+            self.prefDisposable.add(HidegramReadSync.observe(account: account, foreground: foreground))
+        }
         
         
         freeSpaceDisposable.set(combineLatest(queue: .mainQueue(), freeSpaceSignal, isKeyWindow, isLocked).start(next: { [weak self] space, isKeyWindow, locked in

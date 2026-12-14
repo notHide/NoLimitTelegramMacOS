@@ -1843,6 +1843,48 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
         }
         #endif
         installServicesMenu()
+        if let menu = NSApp.mainMenu?.item(at: 0)?.submenu {
+            let item = NSMenuItem(title: "Hidegram Read Sync…", action: #selector(showHidegramReadSync), keyEquivalent: "")
+            item.target = self
+            menu.insertItem(item, at: min(2, menu.numberOfItems))
+        }
+    }
+
+    @objc private func showHidegramReadSync() {
+        guard !self.isLockedValue(), let context = self.currentContext else { return }
+        HidegramReadSync.inspect(account: context.account) { [weak self, weak context] status, connected in
+            guard let self, let context, !self.isLockedValue(), self.currentContext === context else { return }
+            let alert = NSAlert()
+            alert.messageText = "Hidegram Read Sync"
+            alert.informativeText = status + "\n\n" + HidegramReadSync.consent
+            alert.addButton(withTitle: "Choose Folder…")
+            alert.addButton(withTitle: "Cancel")
+            if connected { alert.addButton(withTitle: "Disconnect") }
+            let folder: URL?
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                let panel = NSOpenPanel()
+                panel.canChooseFiles = false
+                panel.canChooseDirectories = true
+                panel.canCreateDirectories = true
+                panel.allowsMultipleSelection = false
+                panel.message = "Choose a private, non-shared folder in iCloud Drive"
+                guard panel.runModal() == .OK, let selected = panel.url else { return }
+                folder = selected
+            case .alertThirdButtonReturn:
+                folder = nil
+            default:
+                return
+            }
+            guard !self.isLockedValue(), self.currentContext === context else { return }
+            HidegramReadSync.configure(account: context.account, folder: folder) { [weak self] text in
+                guard self?.isLockedValue() == false else { return }
+                let result = NSAlert()
+                result.messageText = "Hidegram Read Sync"
+                result.informativeText = text
+                result.runModal()
+            }
+        }
     }
 
     private func installServicesMenu() {

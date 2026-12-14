@@ -1051,3 +1051,875 @@ index 01bec10..1de6edc 100644
      }
      
      func isSensitiveContent(platform: String, contentSettings: ContentSettings) -> Bool {
+diff --git a/submodules/Postbox/Sources/Postbox.swift b/submodules/Postbox/Sources/Postbox.swift
+--- a/submodules/Postbox/Sources/Postbox.swift
++++ b/submodules/Postbox/Sources/Postbox.swift
+@@ -6318 +6318,43 @@
+ }
++
++extension Transaction {
++    /// Local only. An interactive read would enqueue work and clear manual marks.
++    /// resetIncomingReadStates would discard pending work.
++    public func applyLocalInboxPosition(_ id: MessageId) {
++        assert(!self.disposed)
++        self.postbox?.applyLocalInboxPosition(id)
++    }
++}
++
++private extension PostboxImpl {
++    func applyLocalInboxPosition(_ id: MessageId) {
++        guard let state = self.readStateTable.getCombinedState(id.peerId)?.states.first(where: { $0.0 == id.namespace })?.1,
++              case let .idBased(previous, outgoing, known, count, marked) = state,
++              previous >= 0, id.id > previous, id.id < Int32.max - 1, known < Int32.max - 1 else {
++            return
++        }
++        let top = max(known, self.messageHistoryTable.topIndexEntry(peerId: id.peerId, namespace: id.namespace)?.id.id ?? 0)
++        // Wait for local history to catch up. Never install a speculative future read.
++        guard id.id <= top else { return }
++        var remaining: Int32 = 0
++        if id.id < top && count > 0 {
++            let (read, _) = self.messageHistoryIndexTable.incomingMessageCountInRange(id.peerId, namespace: id.namespace, minId: previous + 1, maxId: id.id)
++            remaining = max(0, count - Int32(clamping: read))
++            // closest also returns neighboring holes, so test the actual intersection.
++            func missing(_ range: ClosedRange<Int32>) -> Bool {
++                let holes = self.messageHistoryHoleIndexTable.closest(peerId: id.peerId, namespace: id.namespace, space: .everywhere, range: range)
++                return holes.intersects(integersIn: Int(range.lowerBound)...Int(range.upperBound))
++            }
++            if missing((previous + 1)...id.id) {
++                let (newer, _) = self.messageHistoryIndexTable.incomingMessageCountInRange(id.peerId, namespace: id.namespace, minId: id.id + 1, maxId: top)
++                // If both sides have gaps we cannot attribute the missing unread messages yet.
++                if missing((id.id + 1)...top) { return }
++                remaining = min(count, Int32(clamping: newer))
++            }
++        }
++        let updated = PeerReadState.idBased(maxIncomingReadId: id.id, maxOutgoingReadId: outgoing, maxKnownId: known, count: remaining, markedUnread: marked)
++        if let combined = self.readStateTable.resetStates(id.peerId, namespaces: [id.namespace: updated]) {
++            self.currentOperationsByPeerId[id.peerId, default: []].append(.UpdateReadState(id.peerId, combined))
++        }
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/HidegramReadStorage.swift b/submodules/TelegramCore/Sources/HidegramReadStorage.swift
+new file mode 100644
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/HidegramReadStorage.swift
+@@ -0,0 +1,221 @@
++import Foundation
++import Darwin
++
++// A single replaceable snapshot per installation and account. The optional thread is never
++// folded into its parent. Wire IDs are integers, never untrusted Postbox PeerId decodes.
++struct HidegramPosition: Codable, Equatable {
++    struct Scope: Codable, Hashable {
++        let namespace: Int32
++        let peer: Int64
++        let thread: Int64?
++    }
++    let scope: Scope
++    let through: Int32
++
++    var valid: Bool {
++        guard (0...2).contains(scope.namespace), scope.peer > 0, scope.peer <= 0x00ff_ffff_ffff_ffff,
++              through > 0, through < Int32.max - 1 else { return false }
++        if let thread = scope.thread {
++            // Topics use a cloud message id. Monoforums use a packed cloud peer.
++            return scope.namespace == 2 && thread > 0 && thread < (1 << 59) && ((thread >> 32) & 7) <= 2
++        }
++        return true
++    }
++}
++
++struct HidegramPositions {
++    static let limit = 2048
++    private(set) var values: [HidegramPosition.Scope: Int32] = [:]
++    private(set) var order: [HidegramPosition.Scope] = []
++
++    var rows: [HidegramPosition] {
++        return order.compactMap { scope in values[scope].map { HidegramPosition(scope: scope, through: $0) } }
++    }
++
++    @discardableResult
++    mutating func record(_ row: HidegramPosition) -> Bool {
++        guard row.valid, row.through > (values[row.scope] ?? 0) else { return false }
++        if values.updateValue(row.through, forKey: row.scope) != nil {
++            order.removeAll { $0 == row.scope }
++        }
++        order.append(row.scope)
++        if order.count > Self.limit { values.removeValue(forKey: order.removeFirst()) }
++        return true
++    }
++}
++
++struct HidegramSnapshot: Codable {
++    let version: Int
++    let account: String
++    let device: UUID
++    let rows: [HidegramPosition]
++
++    static let maxBytes = 262144
++
++    static func decode(_ bytes: Data, account: String, device: UUID) -> HidegramSnapshot? {
++        guard bytes.count <= maxBytes, let file = try? JSONDecoder().decode(Self.self, from: bytes),
++              file.version == 1, file.account == account, file.device == device,
++              file.rows.count <= HidegramPositions.limit, file.rows.allSatisfy({ $0.valid }) else { return nil }
++        return file
++    }
++}
++
++enum HidegramFolder {
++    enum Failure: Error { case unsafe, unavailable, tooMany, notCloud }
++    static let manager = FileManager.default
++
++    static func directory(_ url: URL) throws {
++        let info = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isAliasFileKey])
++        guard url.isFileURL, info.isDirectory == true, info.isSymbolicLink != true, info.isAliasFile != true else {
++            throw Failure.unsafe
++        }
++    }
++
++    static func bookmark(_ url: URL) throws -> Data {
++        #if os(macOS)
++        if let scoped = try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil) {
++            return scoped
++        }
++        #endif
++        return try url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
++    }
++
++    static func resolve(_ bookmark: Data) throws -> URL {
++        var stale = false
++        #if os(macOS)
++        let scoped = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
++        if let url = scoped, !stale { return url }
++        #endif
++        let url = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
++        guard !stale else { throw Failure.unavailable }
++        return url
++    }
++
++    static func access<T>(_ url: URL, _ body: () throws -> T) throws -> T {
++        let scoped = url.startAccessingSecurityScopedResource()
++        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
++        #if os(iOS)
++        guard scoped else { throw Failure.unavailable }
++        #endif
++        try directory(url)
++        guard manager.isUbiquitousItem(at: url) else { throw Failure.notCloud }
++        return try body()
++    }
++
++    private static func regular(_ url: URL) throws {
++        var info = stat()
++        guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1,
++              info.st_size <= HidegramSnapshot.maxBytes else { throw Failure.unsafe }
++    }
++
++    private static func read(_ url: URL) throws -> Data {
++        try regular(url)
++        var error: NSError?
++        var bytes: Data?
++        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { source in
++            guard source.standardizedFileURL == url.standardizedFileURL else { return }
++            let fd = Darwin.open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
++            guard fd >= 0 else { return }
++            defer { Darwin.close(fd) }
++            var info = stat()
++            guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1,
++                  info.st_size <= HidegramSnapshot.maxBytes else { return }
++            var buffer = Data(count: Int(info.st_size))
++            let size = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
++            if size == buffer.count { bytes = buffer }
++        }
++        guard error == nil, let bytes else { throw Failure.unavailable }
++        return bytes
++    }
++
++    private static func write(_ bytes: Data, to url: URL) throws {
++        guard bytes.count <= HidegramSnapshot.maxBytes else { throw Failure.unsafe }
++        var error: NSError?
++        var saved = false
++        NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &error) { target in
++            guard target.standardizedFileURL == url.standardizedFileURL else { return }
++            do {
++                try directory(target.deletingLastPathComponent())
++                if manager.fileExists(atPath: target.path) { try regular(target) }
++                // Keep the temporary file inside the picker grant. Foundation's atomic write
++                // can select a replacement directory outside a provider's security scope.
++                let temp = target.deletingLastPathComponent().appendingPathComponent("." + UUID().uuidString + ".tmp")
++                try bytes.write(to: temp, options: .withoutOverwriting)
++                guard Darwin.rename(temp.path, target.path) == 0 else {
++                    try? manager.removeItem(at: temp)
++                    return
++                }
++                saved = true
++            } catch {}
++        }
++        guard error == nil, saved else { throw Failure.unavailable }
++    }
++
++    // The caller holds access to the selected folder for this whole operation.
++    static func exchange(root: URL, local: HidegramSnapshot, merged: inout HidegramPositions) throws -> Bool {
++        try directory(root)
++        let folder = root.appendingPathComponent("Hidegram-Reads-v1-" + local.account, isDirectory: true)
++        if !manager.fileExists(atPath: folder.path) {
++            do {
++                try manager.createDirectory(at: folder, withIntermediateDirectories: false)
++            } catch {
++                guard manager.fileExists(atPath: folder.path) else { throw error }
++            }
++        }
++        try directory(folder)
++        guard let files = manager.enumerator(at: folder, includingPropertiesForKeys: nil, options: [.skipsSubdirectoryDescendants]) else {
++            throw Failure.unavailable
++        }
++        var complete = true
++        var own: [HidegramPosition]?
++        var seen = 0
++        var snapshots = 0
++        for case let file as URL in files {
++            seen += 1
++            guard seen <= 128 else { throw Failure.tooMany }
++            var name = file.lastPathComponent
++            let placeholder = name.hasPrefix(".") && name.hasSuffix(".icloud")
++            if placeholder { name = String(name.dropFirst().dropLast(7)) }
++            guard name.hasSuffix(".json"), let device = UUID(uuidString: String(name.dropLast(5))),
++                  name == device.uuidString + ".json" else { continue }
++            snapshots += 1
++            guard snapshots <= 16 else { throw Failure.tooMany }
++            let url = folder.appendingPathComponent(name)
++            // Reject aliases and links before asking a provider to download anything.
++            var info = stat()
++            guard lstat(file.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1 else {
++                if device == local.device { throw Failure.unsafe }
++                complete = false
++                continue
++            }
++            if placeholder || (try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]))?.ubiquitousItemDownloadingStatus == .notDownloaded {
++                try? manager.startDownloadingUbiquitousItem(at: url)
++                if device == local.device { throw Failure.unavailable }
++                complete = false
++                continue
++            }
++            guard let data = try? read(url), let snapshot = HidegramSnapshot.decode(data, account: local.account, device: device) else {
++                if device == local.device { throw Failure.unsafe }
++                complete = false
++                continue
++            }
++            if device == local.device {
++                own = snapshot.rows
++            }
++            for row in snapshot.rows { merged.record(row) }
++        }
++        if !local.rows.isEmpty && own != local.rows {
++            guard own != nil || snapshots < 16 else { throw Failure.tooMany }
++            // A crash can leave the file newer than the local preferences. Avoid
++            // rolling back any positions from this installation on its next write.
++            var outgoing = HidegramPositions()
++            for row in own ?? [] { outgoing.record(row) }
++            for row in local.rows { outgoing.record(row) }
++            if outgoing.rows != own {
++                let snapshot = HidegramSnapshot(version: 1, account: local.account, device: local.device, rows: outgoing.rows)
++                try write(JSONEncoder().encode(snapshot), to: folder.appendingPathComponent(local.device.uuidString + ".json"))
++            }
++        }
++        return complete
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/HidegramReadSync.swift b/submodules/TelegramCore/Sources/HidegramReadSync.swift
+new file mode 100644
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/HidegramReadSync.swift
+@@ -0,0 +1,263 @@
++import Foundation
++import Postbox
++import SwiftSignalKit
++
++public final class HidegramReadSync {
++    public static let consent = """
++    For this Telegram account, choose the same private, non-shared iCloud Drive folder on both devices. Only updated Hidegram clients use these positions. Official Telegram apps keep their own badges.
++
++    Account, chat, topic, device and read IDs are stored in readable files in iCloud Drive. No message text or Secret Chats. Anyone with folder access can see or change the IDs. Sync checks while active, without guaranteed background updates. Disconnect stops this device and leaves files in iCloud.
++    """
++
++    private struct Configuration: Codable {
++        var bookmark: Data
++        var device: UUID
++        var own: [HidegramPosition]
++        var received: [HidegramPosition]
++    }
++
++    private static let queue = DispatchQueue(label: "Hidegram.ReadPositions", qos: .utility)
++    // Confined to queue. Activity belongs to logged-in UI contexts, never extensions.
++    private static var sessions: [String: HidegramReadSync] = [:]
++    private let key: String
++    private var defaultsKey: String { "HidegramReadSync.v1." + key }
++    private var config: Configuration?
++    private var local = HidegramPositions()
++    private var received = HidegramPositions()
++    private var contexts: [UUID: Postbox] = [:]
++    private var active = Set<UUID>()
++    private var timer: DispatchSourceTimer?
++    private var status = "Off"
++    private var savePending = false
++    private var generation = UUID()
++    private var applying = false
++
++    private static func code(_ peer: PeerId, _ test: Bool) -> String {
++        return (test ? "test-" : "live-") + String(peer.id._internalGetInt64Value())
++    }
++
++    private init(key: String) {
++        self.key = key
++        if let data = UserDefaults.standard.data(forKey: self.defaultsKey) {
++            guard data.count <= 655360, let saved = try? JSONDecoder().decode(Configuration.self, from: data) else {
++                self.status = "Off · local settings damaged. Choose the folder again."
++                return
++            }
++            self.config = saved
++            for row in saved.own { self.local.record(row) }
++            for row in saved.received { self.received.record(row) }
++            self.status = "Configured · waiting for an active window"
++        }
++    }
++
++    private func save() {
++        guard var config = self.config else {
++            UserDefaults.standard.removeObject(forKey: self.defaultsKey)
++            return
++        }
++        config.own = self.local.rows
++        config.received = self.received.rows
++        if let data = try? JSONEncoder().encode(config), data.count <= 655360 {
++            UserDefaults.standard.set(data, forKey: self.defaultsKey)
++        } else {
++            self.status = "Could not save locally. Choose the folder again."
++        }
++    }
++
++    public static func observe(account: Account, foreground: Signal<Bool, NoError>) -> Disposable {
++        let key = code(account.peerId, account.testingEnvironment)
++        let postbox = account.postbox
++        let token = UUID()
++        queue.async {
++            let session = sessions[key] ?? HidegramReadSync(key: key)
++            sessions[key] = session
++            session.contexts[token] = postbox
++        }
++        let disposable = (foreground |> distinctUntilChanged).start(next: { value in
++            queue.async {
++                guard let session = sessions[key], session.contexts[token] != nil else { return }
++                if value { session.active.insert(token) } else { session.active.remove(token) }
++                session.updateTimer()
++            }
++        })
++        return ActionDisposable {
++            disposable.dispose()
++            queue.async {
++                guard let session = sessions[key] else { return }
++                session.active.remove(token)
++                session.contexts.removeValue(forKey: token)
++                session.updateTimer()
++                if session.contexts.isEmpty {
++                    if session.savePending { session.save() }
++                    sessions.removeValue(forKey: key)
++                }
++            }
++        }
++    }
++
++    public static func inspect(account: Account, completion: @escaping (String, Bool) -> Void) {
++        let key = code(account.peerId, account.testingEnvironment)
++        queue.async {
++            let session = sessions[key]
++            let text = session?.status ?? "No active account window"
++            let enabled = session?.config != nil
++            DispatchQueue.main.async { completion(text, enabled) }
++        }
++    }
++
++    public static func configure(account: Account, folder: URL?, completion: @escaping (String) -> Void) {
++        let key = code(account.peerId, account.testingEnvironment)
++        queue.async {
++            guard let session = sessions[key] else {
++                DispatchQueue.main.async { completion("Reopen the account and try again.") }
++                return
++            }
++            if let folder {
++                do {
++                    let bookmark = try HidegramFolder.access(folder) {
++                        guard FileManager.default.isWritableFile(atPath: folder.path) else { throw HidegramFolder.Failure.unavailable }
++                        return try HidegramFolder.bookmark(folder)
++                    }
++                    // Reauthorizing the same folder keeps unsent reads. Switching folders
++                    // requires Disconnect first, so old metadata cannot follow a new choice.
++                    if var current = session.config {
++                        guard let old = try? HidegramFolder.resolve(current.bookmark), old.standardizedFileURL == folder.standardizedFileURL else {
++                            DispatchQueue.main.async { completion("Disconnect before choosing a different or expired folder. Unsent positions will be removed.") }
++                            return
++                        }
++                        current.bookmark = bookmark
++                        session.config = current
++                    } else {
++                        session.config = Configuration(bookmark: bookmark, device: UUID(), own: [], received: [])
++                    }
++                } catch {
++                    DispatchQueue.main.async { completion("Folder unavailable. Choose a writable private folder in iCloud Drive. Settings unchanged.") }
++                    return
++                }
++                session.status = "Configured · waiting for an active window"
++            } else {
++                session.config = nil
++                session.local = HidegramPositions()
++                session.received = HidegramPositions()
++                session.status = "Off · iCloud files left in place"
++            }
++            session.generation = UUID()
++            session.save()
++            session.timer?.cancel()
++            session.timer = nil
++            session.updateTimer()
++            let text = session.status
++            DispatchQueue.main.async { completion(text) }
++        }
++    }
++
++    static func capture(_ transaction: Transaction, id: MessageId, thread: Int64? = nil) {
++        guard id.namespace == Namespaces.Message.Cloud,
++              [Namespaces.Peer.CloudUser, Namespaces.Peer.CloudGroup, Namespaces.Peer.CloudChannel].contains(id.peerId.namespace),
++              let state = transaction.getState() as? AuthorizedAccountState else { return }
++        let scope = HidegramPosition.Scope(namespace: id.peerId.namespace._internalGetInt32Value(), peer: id.peerId.id._internalGetInt64Value(), thread: thread)
++        let row = HidegramPosition(scope: scope, through: id.id)
++        let key = code(state.peerId, state.isTestingEnvironment)
++        transaction.afterCommit {
++            queue.async {
++                guard let session = sessions[key], session.config != nil, session.local.record(row), !session.savePending else { return }
++                session.savePending = true
++                // Coalesce the many afterCommit callbacks from a single folder read.
++                queue.async { [weak session] in
++                    guard let session else { return }
++                    session.savePending = false
++                    session.save()
++                }
++            }
++        }
++    }
++
++    private func updateTimer() {
++        guard self.config != nil, !self.active.isEmpty else {
++            self.timer?.cancel()
++            self.timer = nil
++            return
++        }
++        guard self.timer == nil else { return }
++        let timer = DispatchSource.makeTimerSource(queue: Self.queue)
++        timer.schedule(deadline: .now() + 45, repeating: 45, leeway: .seconds(5))
++        timer.setEventHandler { [weak self] in self?.refresh() }
++        self.timer = timer
++        timer.resume()
++        self.refresh()
++    }
++
++    private func refresh() {
++        guard let config = self.config, !self.active.isEmpty else { return }
++        let before = self.received.values
++        do {
++            let root = try HidegramFolder.resolve(config.bookmark)
++            let local = HidegramSnapshot(version: 1, account: self.key, device: config.device, rows: self.local.rows)
++            let complete = try HidegramFolder.access(root) {
++                try HidegramFolder.exchange(root: root, local: local, merged: &self.received)
++            }
++            self.status = complete ? "On · last folder check succeeded" : "On · some files are unavailable or invalid"
++        } catch HidegramFolder.Failure.tooMany {
++            self.status = "Paused · folder file limit reached. Disconnect and choose a fresh folder on both devices."
++        } catch {
++            self.status = "Configured · folder or file unavailable. Retrying while active. Check access or reconnect."
++        }
++        if before != self.received.values { self.save() }
++        // Recheck even unchanged positions. Server dialog refresh can restore an old badge.
++        // Only interactive actions enter local, never positions applied from a file.
++        guard !self.applying else { return }
++        var rows = self.received
++        for row in self.local.rows { rows.record(row) }
++        self.apply(rows.rows, offset: 0, generation: self.generation)
++    }
++
++    private func apply(_ rows: [HidegramPosition], offset: Int, generation: UUID) {
++        guard generation == self.generation, offset < rows.count, let token = self.active.first, let postbox = self.contexts[token] else {
++            self.applying = false
++            return
++        }
++        self.applying = true
++        let end = min(rows.count, offset + 48)
++        let key = self.key
++        let _ = postbox.transaction { transaction -> Void in
++            guard let state = transaction.getState() as? AuthorizedAccountState,
++                  HidegramReadSync.code(state.peerId, state.isTestingEnvironment) == key else { return }
++            for row in rows[offset..<end] { HidegramReadSync.apply(row, transaction: transaction) }
++        }.start(completed: { [weak self] in
++            HidegramReadSync.queue.async { [weak self] in self?.apply(rows, offset: end, generation: generation) }
++        })
++    }
++
++    static func apply(_ row: HidegramPosition, transaction: Transaction) {
++        guard row.valid else { return }
++        let peerId = PeerId(namespace: ._internalFromInt32Value(row.scope.namespace), id: ._internalFromInt64Value(row.scope.peer))
++        let cloud = Namespaces.Message.Cloud
++        guard let peer = transaction.getPeer(peerId), peerKeepsReadState(peer) else { return }
++        guard let thread = row.scope.thread else {
++            transaction.applyLocalInboxPosition(MessageId(peerId: peerId, namespace: cloud, id: row.through))
++            return
++        }
++        guard var data = transaction.getMessageHistoryThreadInfo(peerId: peerId, threadId: thread)?.data.get(MessageHistoryThreadData.self),
++              data.maxIncomingReadId >= 0, row.through > data.maxIncomingReadId else { return }
++        let top = max(data.maxKnownMessageId, transaction.getMessageHistoryThreadTopMessage(peerId: peerId, threadId: thread, namespaces: [cloud])?.id.id ?? 0)
++        guard row.through <= top else { return }
++        if row.through == top {
++            data.incomingUnreadCount = 0
++        } else if data.incomingUnreadCount > 0 {
++            let range = (data.maxIncomingReadId + 1)...row.through
++            guard transaction.getHoles(peerId: peerId, threadId: thread, namespace: cloud, space: .everywhere, in: range).isEmpty else { return }
++            let ids = transaction.messageIdsInRange(peerId: peerId, namespace: cloud, range: range, limit: 513)
++            guard ids.count <= 512 else { return }
++            for id in ids {
++                guard let message = transaction.getMessage(id) else { return }
++                if message.threadId == thread && !message.flags.intersection(.IsIncomingMask).isEmpty {
++                    data.incomingUnreadCount = max(0, data.incomingUnreadCount - 1)
++                }
++            }
++        }
++        data.maxIncomingReadId = row.through
++        if let entry = StoredMessageHistoryThreadInfo(data) {
++            transaction.setMessageHistoryThreadInfo(peerId: peerId, threadId: thread, info: entry)
++        }
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
+@@ -46,3 +46,3 @@
+
+-func _internal_applyMaxReadIndexInteractively(transaction: Transaction, stateManager: AccountStateManager, index: MessageIndex) {
++func _internal_applyMaxReadIndexInteractively(transaction: Transaction, stateManager: AccountStateManager, index: MessageIndex, captureInbox: Bool = true) {
+     // A channel the account is not a member of has no read state on the server
+@@ -51,2 +51,5 @@
+         return
++    }
++    if captureInbox {
++        HidegramReadSync.capture(transaction, id: index.id)
+     }
+@@ -106,2 +109,5 @@
+                         transaction.setMessageHistoryThreadInfo(peerId: index.id.peerId, threadId: item.threadId, info: entry)
++                        if captureInbox, index.id.namespace == Namespaces.Message.Cloud, data.maxIncomingReadId <= index.id.id {
++                            HidegramReadSync.capture(transaction, id: MessageId(peerId: peer.id, namespace: Namespaces.Message.Cloud, id: data.maxIncomingReadId), thread: item.threadId)
++                        }
+                     }
+@@ -257,2 +263,3 @@
+                 addPendingThreadRead(transaction: transaction, peerId: peerId, threadId: threadId, maxId: messageIndex.id.id)
++                HidegramReadSync.capture(transaction, id: messageIndex.id, thread: threadId)
+             }
+@@ -288,2 +295,3 @@
+             addPendingThreadRead(transaction: transaction, peerId: peerId, threadId: threadId, maxId: messageIndex.id.id)
++            HidegramReadSync.capture(transaction, id: messageIndex.id, thread: threadId)
+         }
+@@ -325,2 +333,3 @@
+                     addPendingThreadRead(transaction: transaction, peerId: peerId, threadId: item.threadId, maxId: messageIndex.id.id)
++                    HidegramReadSync.capture(transaction, id: messageIndex.id, thread: item.threadId)
+                 }
+@@ -387,2 +396,9 @@
+     let _ = transaction.applyInteractiveReadMaxIndex(readIndex)
++    if readIndex.id.namespace == Namespaces.Message.Cloud {
++        HidegramReadSync.capture(transaction, id: readIndex.id)
++    } else if principalNamespace == Namespaces.Message.Cloud,
++              let cloudTop = transaction.getTopPeerMessageIndex(peerId: peer.id, namespace: Namespaces.Message.Cloud),
++              cloudTop <= readIndex {
++        HidegramReadSync.capture(transaction, id: cloudTop.id)
++    }
+ }
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/InstallInteractiveReadMessagesAction.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/InstallInteractiveReadMessagesAction.swift
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/InstallInteractiveReadMessagesAction.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/InstallInteractiveReadMessagesAction.swift
+@@ -103,2 +103,3 @@
+             if let threadId {
++                HidegramReadSync.capture(transaction, id: index.id, thread: threadId)
+                 var newCountIsZero = false
+@@ -143,3 +144,3 @@
+                     if allTopicsAreRead {
+-                        _internal_applyMaxReadIndexInteractively(transaction: transaction, stateManager: stateManager, index: index)
++                        _internal_applyMaxReadIndexInteractively(transaction: transaction, stateManager: stateManager, index: index, captureInbox: false)
+                     }
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ReplyThreadHistory.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ReplyThreadHistory.swift
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ReplyThreadHistory.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ReplyThreadHistory.swift
+@@ -252,3 +252,3 @@
+             if markMainAsRead {
+-                _internal_applyMaxReadIndexInteractively(transaction: transaction, stateManager: account.stateManager, index: messageIndex)
++                _internal_applyMaxReadIndexInteractively(transaction: transaction, stateManager: account.stateManager, index: messageIndex, captureInbox: false)
+             }
+@@ -298,2 +298,5 @@
+             let inputPeer = transaction.getPeer(messageIndex.id.peerId).flatMap(apiInputPeer)
++            if messageIndex.id.peerId == peerId {
++                HidegramReadSync.capture(transaction, id: messageIndex.id, thread: threadId)
++            }
+             if inputPeer != nil {
+diff --git a/submodules/TelegramCore/Sources/HidegramReadStorage.swift b/submodules/TelegramCore/Sources/HidegramReadStorage.swift
+--- a/submodules/TelegramCore/Sources/HidegramReadStorage.swift
++++ b/submodules/TelegramCore/Sources/HidegramReadStorage.swift
+@@ -211,3 +211,4 @@
+             var outgoing = HidegramPositions()
+-            for row in own ?? [] { outgoing.record(row) }
++            let captured = Set(local.rows.map { $0.scope })
++            for row in own ?? [] where row.scope.namespace != 2 || captured.contains(row.scope) { outgoing.record(row) }
+             for row in local.rows { outgoing.record(row) }
+diff --git a/submodules/TelegramCore/Sources/HidegramReadSync.swift b/submodules/TelegramCore/Sources/HidegramReadSync.swift
+--- a/submodules/TelegramCore/Sources/HidegramReadSync.swift
++++ b/submodules/TelegramCore/Sources/HidegramReadSync.swift
+@@ -4,5 +4,69 @@
+
++// A pending Postbox push alone cannot establish its origin. Only a local inbox
++// action can authorize a specific cloud mark, independently of folder opt-in.
++enum HidegramReadRoute {
++    case telegram, folder, ignore
++
++    static func classify(_ transaction: Transaction, id: MessageId, thread: Int64?) -> HidegramReadRoute {
++        guard id.namespace == Namespaces.Message.Cloud, id.id > 0, id.id < Int32.max - 1,
++              id.peerId.id._internalGetInt64Value() > 0,
++              let peer = transaction.getPeer(id.peerId), peer.id == id.peerId, peerKeepsReadState(peer) else { return .ignore }
++        switch id.peerId.namespace {
++        case Namespaces.Peer.CloudUser:
++            return peer is TelegramUser && thread == nil ? .folder : .ignore
++        case Namespaces.Peer.CloudGroup:
++            return peer is TelegramGroup && thread == nil ? .folder : .ignore
++        case Namespaces.Peer.CloudChannel:
++            guard let channel = peer as? TelegramChannel else { return .ignore }
++            if channel.flags.contains(.isMonoforum) {
++                return thread != nil ? .folder : .ignore
++            }
++            switch channel.info {
++            case .group:
++                return .folder
++            case .broadcast:
++                guard thread == nil, !channel.flags.contains(.isForum), !channel.flags.contains(.isGigagroup),
++                      case .personal? = channel.accessHash,
++                      transaction.getMessage(id)?.threadId == nil else { return .ignore }
++                return .telegram
++            }
++        default:
++            return .ignore
++        }
++    }
++
++    struct Intent: Codable, Equatable {
++        let account: Int64
++        let test: Bool
++        let through: Int32
++    }
++
++    static func key(_ peerId: PeerId) -> ValueBoxKey {
++        return ValueBoxKey("Hidegram.BroadcastInbox.v1.\(peerId.toInt64())")
++    }
++
++    static func localInbox(_ transaction: Transaction, id: MessageId, explicitTop: Bool = false) {
++        switch classify(transaction, id: id, thread: nil) {
++        case .telegram:
++            guard let state = transaction.getState() as? AuthorizedAccountState,
++                  state.peerId.namespace == Namespaces.Peer.CloudUser,
++                  let read = transaction.getPeerReadStates(id.peerId)?.first(where: { $0.0 == id.namespace })?.1,
++                  case let .idBased(mark, _, known, _, false) = read, mark == id.id,
++                  transaction.getMessage(id) != nil || (explicitTop && known == id.id),
++                  case .Push? = transaction.getIncomingReadStateSynchronizationOperation(id.peerId) else { return }
++            let intent = Intent(account: state.peerId.toInt64(), test: state.isTestingEnvironment, through: mark)
++            transaction.setPreferencesEntry(key: key(id.peerId), value: PreferencesEntry(intent))
++        case .folder:
++            HidegramReadSync.capture(transaction, id: id)
++        case .ignore:
++            break
++        }
++    }
++}
++
+ public final class HidegramReadSync {
+     public static let consent = """
+-    For this Telegram account, choose the same private, non-shared iCloud Drive folder on both devices. Only updated Hidegram clients use these positions. Official Telegram apps keep their own badges.
++    Telegram receives and stores broadcast channel read positions. Official clients share those unread counts.
++
++    For groups and direct messages, choose the same private, non-shared iCloud Drive folder on both devices. Only opted-in Hidegram clients use those positions.
+
+@@ -46,3 +110,5 @@
+             self.config = saved
++            // Earlier builds also cached broadcasts. Recheck channel scopes before publishing.
+             for row in saved.own { self.local.record(row) }
++            self.checkSavedScopes = true
+             for row in saved.received { self.received.record(row) }
+@@ -154,5 +220,5 @@
+     static func capture(_ transaction: Transaction, id: MessageId, thread: Int64? = nil) {
+-        guard id.namespace == Namespaces.Message.Cloud,
+-              [Namespaces.Peer.CloudUser, Namespaces.Peer.CloudGroup, Namespaces.Peer.CloudChannel].contains(id.peerId.namespace),
+-              let state = transaction.getState() as? AuthorizedAccountState else { return }
++        guard HidegramReadRoute.classify(transaction, id: id, thread: thread) == .folder,
++              let state = transaction.getState() as? AuthorizedAccountState,
++              state.peerId.namespace == Namespaces.Peer.CloudUser else { return }
+         let scope = HidegramPosition.Scope(namespace: id.peerId.namespace._internalGetInt32Value(), peer: id.peerId.id._internalGetInt64Value(), thread: thread)
+@@ -189,4 +255,39 @@
+
++    private var checkSavedScopes = false
++
+     private func refresh() {
+-        guard let config = self.config, !self.active.isEmpty else { return }
++        guard let config = self.config, let token = self.active.first, let box = self.contexts[token] else { return }
++        if self.checkSavedScopes {
++            guard !self.applying else { return }
++            self.applying = true
++            let saved = self.local.rows
++            let generation = self.generation
++            let key = self.key
++            let _ = box.transaction { transaction -> [HidegramPosition]? in
++                guard let state = transaction.getState() as? AuthorizedAccountState,
++                      state.peerId.namespace == Namespaces.Peer.CloudUser,
++                      HidegramReadSync.code(state.peerId, state.isTestingEnvironment) == key else { return nil }
++                return saved.filter { row in
++                    let peerId = PeerId(namespace: ._internalFromInt32Value(row.scope.namespace), id: ._internalFromInt64Value(row.scope.peer))
++                    let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: row.through)
++                    return HidegramReadRoute.classify(transaction, id: id, thread: row.scope.thread) == .folder
++                }
++            }.start(next: { [weak self] allowed in
++                HidegramReadSync.queue.async { [weak self] in
++                    guard let self else { return }
++                    self.applying = false
++                    guard generation == self.generation, let allowed else { return }
++                    let previous = Set(saved.map { $0.scope })
++                    let current = self.local.rows
++                    self.local = HidegramPositions()
++                    for row in allowed { self.local.record(row) }
++                    let kept = Set(allowed.map { $0.scope })
++                    for row in current where !previous.contains(row.scope) || kept.contains(row.scope) { self.local.record(row) }
++                    self.checkSavedScopes = false
++                    self.save()
++                    self.refresh()
++                }
++            })
++            return
++        }
+         let before = self.received.values
+@@ -223,2 +324,3 @@
+             guard let state = transaction.getState() as? AuthorizedAccountState,
++                  state.peerId.namespace == Namespaces.Peer.CloudUser,
+                   HidegramReadSync.code(state.peerId, state.isTestingEnvironment) == key else { return }
+@@ -234,5 +336,6 @@
+         let cloud = Namespaces.Message.Cloud
+-        guard let peer = transaction.getPeer(peerId), peerKeepsReadState(peer) else { return }
++        let id = MessageId(peerId: peerId, namespace: cloud, id: row.through)
++        guard HidegramReadRoute.classify(transaction, id: id, thread: row.scope.thread) == .folder else { return }
+         guard let thread = row.scope.thread else {
+-            transaction.applyLocalInboxPosition(MessageId(peerId: peerId, namespace: cloud, id: row.through))
++            transaction.applyLocalInboxPosition(id)
+             return
+diff --git a/submodules/TelegramCore/Sources/State/Core/SyncCoreReadStateExecutors.swift b/submodules/TelegramCore/Sources/State/Core/SyncCoreReadStateExecutors.swift
+--- a/submodules/TelegramCore/Sources/State/Core/SyncCoreReadStateExecutors.swift
++++ b/submodules/TelegramCore/Sources/State/Core/SyncCoreReadStateExecutors.swift
+@@ -129,3 +129,3 @@
+ /// A chat's push: its local read state, read now, sent once.
+-private func syncCorePeerReadPush(postbox: Postbox, network: Network, peerId: PeerId, addUpdateGroups: @escaping ([UpdateGroup]) -> Void) -> Signal<SyncCoreReadStateAnswer, NoError> {
++private func syncCorePeerReadPush(postbox: Postbox, network: Network, accountPeerId: PeerId, peerId: PeerId) -> Signal<SyncCoreReadStateAnswer, NoError> {
+     return postbox.transaction { transaction -> (Peer?, (MessageId.Namespace, PeerReadState)?) in
+@@ -133,11 +133,13 @@
+     }
+-    |> map { peer, local -> SyncCoreReadStateAnswer in
++    |> mapToSignal { peer, local -> Signal<SyncCoreReadStateAnswer, NoError> in
+         guard let peer else {
+-            return .failed(error: syncCoreReadStatePeerNotStored)
++            return .single(.failed(error: syncCoreReadStatePeerNotStored))
+         }
+         guard peerKeepsReadState(peer), let (namespace, readState) = local else {
+-            return .pushed(content: SyncCoreReadStateAnswerBox(.nothing))
++            return .single(.pushed(content: SyncCoreReadStateAnswerBox(.nothing)))
+         }
+         let pushed = SyncCoreReadStateAnswerBox(.pushed(namespace: namespace, state: readState))
+-        return .pushed(content: pushed)
++        let request = hidegramPushBroadcastInbox(postbox: postbox, network: network, accountPeerId: accountPeerId, peerId: peerId, namespace: namespace, readState: readState)
++        return syncCoreReadStateAnswer(syncCoreReadStateRequest(request)
++        |> map { _ -> SyncCoreReadStateAnswer in .pushed(content: pushed) })
+     }
+@@ -259,5 +261,3 @@
+             case .push:
+-                signal = syncCorePeerReadPush(postbox: self.postbox, network: self.network, peerId: slot.peerId, addUpdateGroups: { [weak self] groups in
+-                    self?.addUpdateGroups(groups)
+-                })
++                signal = syncCorePeerReadPush(postbox: self.postbox, network: self.network, accountPeerId: self.accountPeerId, peerId: slot.peerId)
+             case .validate:
+diff --git a/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift b/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
+--- a/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
++++ b/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
+@@ -3,2 +3,3 @@
+ internal import TelegramApi
++import MtProtoKit
+ import SwiftSignalKit
+@@ -283,4 +284,40 @@
+
+-private func pushPeerReadState(network: Network, postbox: Postbox, stateManager: AccountStateManager, peerId: PeerId, readState: PeerReadState) -> Signal<PeerReadState, PeerReadStateValidationError> {
+-    return .single(readState)
++// Both synchronizers use this single request boundary. Retry subscriptions
++// re-read the account, peer, pending operation and per-peer local intent.
++func hidegramPushBroadcastInbox(postbox: Postbox, network: Network, accountPeerId: PeerId, peerId: PeerId, namespace: MessageId.Namespace, readState: PeerReadState) -> Signal<Void, MTRpcError> {
++    guard namespace == Namespaces.Message.Cloud, peerId.namespace == Namespaces.Peer.CloudChannel,
++          case let .idBased(mark, _, _, _, false) = readState else { return .single(()) }
++    let id = MessageId(peerId: peerId, namespace: namespace, id: mark)
++    let key = HidegramReadRoute.key(peerId)
++    let intent = HidegramReadRoute.Intent(account: accountPeerId.toInt64(), test: network.context.isTestingEnvironment, through: mark)
++    return postbox.transaction { transaction -> Api.InputChannel? in
++        guard let state = transaction.getState() as? AuthorizedAccountState,
++              accountPeerId.namespace == Namespaces.Peer.CloudUser, state.peerId == accountPeerId,
++              state.isTestingEnvironment == intent.test,
++              transaction.getPreferencesEntry(key: key)?.get(HidegramReadRoute.Intent.self) == intent,
++              case .Push? = transaction.getIncomingReadStateSynchronizationOperation(peerId),
++              transaction.getPeerReadStates(peerId)?.first(where: { $0.0 == namespace })?.1 == readState,
++              HidegramReadRoute.classify(transaction, id: id, thread: nil) == .telegram,
++              let channel = transaction.getPeer(peerId) as? TelegramChannel, case .broadcast = channel.info else { return nil }
++        return apiInputChannel(channel)
++    }
++    |> mapToSignalPromotingError { input -> Signal<Void, MTRpcError> in
++        guard let input else { return .single(()) }
++        return network.request(Api.functions.channels.readHistory(channel: input, maxId: mark))
++        |> mapToSignal { _ -> Signal<Void, MTRpcError> in
++            return postbox.transaction { transaction -> Void in
++                if transaction.getPreferencesEntry(key: key)?.get(HidegramReadRoute.Intent.self) == intent {
++                    transaction.setPreferencesEntry(key: key, value: nil)
++                }
++            }
++            |> castError(MTRpcError.self)
++        }
++    }
++}
++
++private func pushPeerReadState(network: Network, postbox: Postbox, stateManager: AccountStateManager, peerId: PeerId, namespace: MessageId.Namespace, readState: PeerReadState) -> Signal<PeerReadState, PeerReadStateValidationError> {
++    let request = hidegramPushBroadcastInbox(postbox: postbox, network: network, accountPeerId: stateManager.accountPeerId, peerId: peerId, namespace: namespace, readState: readState)
++    return readStateRequestRetryingTransientErrors(request, describe: { "channels.readHistory" })
++    |> map { _ in readState }
++    |> castError(PeerReadStateValidationError.self)
+ }
+@@ -314,3 +351,3 @@
+         if let (namespace, readState) = namespaceAndReadState {
+-            return pushPeerReadState(network: network, postbox: postbox, stateManager: stateManager, peerId: peerId, readState: readState)
++            return pushPeerReadState(network: network, postbox: postbox, stateManager: stateManager, peerId: peerId, namespace: namespace, readState: readState)
+             |> map { updatedReadState -> (MessageId.Namespace, PeerReadState) in
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
+@@ -52,6 +52,6 @@
+     }
+-    if captureInbox {
+-        HidegramReadSync.capture(transaction, id: index.id)
+-    }
+     let messageIds = transaction.applyInteractiveReadMaxIndex(index)
++    if captureInbox, let state = transaction.getState() as? AuthorizedAccountState, state.peerId == stateManager.accountPeerId {
++        HidegramReadRoute.localInbox(transaction, id: index.id)
++    }
+     
+@@ -397,3 +397,3 @@
+     if readIndex.id.namespace == Namespaces.Message.Cloud {
+-        HidegramReadSync.capture(transaction, id: readIndex.id)
++        HidegramReadRoute.localInbox(transaction, id: readIndex.id, explicitTop: true)
+     } else if principalNamespace == Namespaces.Message.Cloud,
+@@ -401,3 +401,3 @@
+               cloudTop <= readIndex {
+-        HidegramReadSync.capture(transaction, id: cloudTop.id)
++        HidegramReadRoute.localInbox(transaction, id: cloudTop.id, explicitTop: true)
+     }
