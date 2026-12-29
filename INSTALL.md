@@ -53,15 +53,7 @@ libraries are built from (`third-party/td`, `third-party/dav1d`, `third-party/li
 
 The Telegram-iOS submodule is pinned to a commit of the Hidegram fork
 ([notHide/Telegram-iOS](https://github.com/notHide/Telegram-iOS)), which holds the shared-core
-changes. The fork names its `tgcalls` submodule by a relative URL that does not exist beside it, so
-the first recursive checkout has to redirect it:
-
-```
-git -c url.https://github.com/TelegramMessenger/tgcalls.git.insteadOf=https://github.com/notHide/tgcalls.git \
-  submodule update --init --recursive
-```
-
-Framework preparation applies the macOS shared-core patch for API layer 237 and checks out
+changes. Framework preparation applies the macOS shared-core patch for API layer 237 and checks out
 the matching public MTProto engine revision. If the native libraries are already
 built, run `sh scripts/prepare-telegram-ios.sh` before opening Xcode.
 Run `sh scripts/prepare-telegram-ios.sh --reverse` before switching the
