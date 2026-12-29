@@ -143,22 +143,10 @@ public final class BotProfileWidgetLinkHandler {
         switch action {
         case let .openLink(url):
             isLinkPromptShown = true
-            let done: () -> Void = { [weak self] in
+            confirmLockdownExternalLink(for: context.window, url: url, title: L.inAppLinks.confirmOpenExternalHeader, information: L.inAppLinks.confirmOpenExternalNew(url.absoluteString), action: L.inAppLinks.confirmOpenExternalOK, blockedInformation: L.lockdown.blockedLinks) { [weak self] confirmed in
                 self?.isLinkPromptShown = false
+                if confirmed { NSWorkspace.shared.open(url) }
             }
-            if LockdownMode.effectiveRule(for: .links, scope: .extended) != .allow {
-                confirmLockdownCategory(for: context.window, category: .links, scope: .extended, title: L.inAppLinks.confirmOpenExternalHeader, information: L.inAppLinks.confirmOpenExternalNew(url.absoluteString), action: L.inAppLinks.confirmOpenExternalOK, blockedInformation: L.lockdown.blockedLinks, useLoomCaption: true) { confirmed in
-                    done()
-                    if confirmed { NSWorkspace.shared.open(url) }
-                }
-                return
-            }
-            verifyAlert_button(for: context.window, header: L.inAppLinks.confirmOpenExternalHeader, information: L.inAppLinks.confirmOpenExternalNew(url.absoluteString), ok: L.inAppLinks.confirmOpenExternalOK, cancel: L.modal.cancel, successHandler: { _ in
-                confirmLockdownCategory(for: self.context.window, category: .links, scope: .extended, title: L.inAppLinks.confirmOpenExternalHeader, information: L.inAppLinks.confirmOpenExternalNew(url.absoluteString), action: L.inAppLinks.confirmOpenExternalOK, blockedInformation: L.lockdown.blockedLinks, useLoomCaption: true) { confirmed in
-                    done()
-                    if confirmed { NSWorkspace.shared.open(url) }
-                }
-            }, cancelHandler: done, onDeinit: done)
         case let .openTelegramLink(url):
             if url.host == "t.me", url.path.hasPrefix("/@id"), let rawId = Int64(url.path.dropFirst("/@id".count)), rawId > 0 {
                 let peerId = PeerId(rawId)

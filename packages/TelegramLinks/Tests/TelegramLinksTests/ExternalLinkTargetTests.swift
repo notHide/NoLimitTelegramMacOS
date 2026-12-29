@@ -46,15 +46,15 @@ final class ExternalLinkTargetTests: XCTestCase {
         XCTAssertNil(target.idnASCIIHost)
     }
 
-    func testAppStoreRewriteOnlyChangesTheURLUsedForOpening() throws {
-        let input = "https://itunes.apple.com/us/app/example/id123"
-        let target = try XCTUnwrap(ExternalLinkTarget(input, isEmail: { _ in false }))
-        XCTAssertEqual(target.url.absoluteString, input)
-        XCTAssertEqual(target.displayURL, input)
-        XCTAssertEqual(target.openURL.absoluteString, "itms://itunes.apple.com/us/app/example/id123")
-        let embedded = try XCTUnwrap(ExternalLinkTarget("https://example.org/itunes.apple.com/page", isEmail: { _ in false }))
-        XCTAssertEqual(embedded.openURL.absoluteString, "itms://itunes.apple.com/page")
-        let ordinary = try XCTUnwrap(ExternalLinkTarget("https://example.org", isEmail: { _ in false }))
-        XCTAssertEqual(ordinary.openURL, ordinary.url)
+    func testWebPagesOpenUnchangedAndOtherSchemesAreNotWebPages() throws {
+        for input in ["https://itunes.apple.com/us/app/example/id123", "HTTP://example.org", "example.org/path"] {
+            let target = try XCTUnwrap(ExternalLinkTarget(input, isEmail: { _ in false }))
+            XCTAssertTrue(target.isWebPage, input)
+            XCTAssertEqual(target.openURL, target.url, input)
+        }
+        for input in ["chat://example.org/path", "ftp://example.org/file", "mailto:alice@example.org"] {
+            let target = try XCTUnwrap(ExternalLinkTarget(input, isEmail: { _ in false }))
+            XCTAssertFalse(target.isWebPage, input)
+        }
     }
 }

@@ -69,9 +69,10 @@ private struct PreviewSenderSendingState: Hashable {
     let sort: Sort
     let payAmount: Int64?
     var spoilerOverrides: [URL: Bool] = [:]
+    var largePhotos: Bool = FastSettings.sendLargePhotos
 
     var preparationKey: PreviewSenderSendingState {
-        .init(mode: mode, isCollage: isCollage, isSpoiler: false, sort: sort, payAmount: payAmount)
+        .init(mode: mode, isCollage: isCollage, isSpoiler: false, sort: sort, payAmount: payAmount, largePhotos: largePhotos)
     }
 
     func canHaveSpoiler(_ media: Media) -> Bool {
@@ -119,29 +120,36 @@ private struct PreviewSenderSendingState: Hashable {
         hasher.combine(isCollage)
         hasher.combine(isSpoiler)
         hasher.combine(spoilerOverrides)
+        hasher.combine(largePhotos)
         if let payAmount {
             hasher.combine(payAmount)
         }
     }
 
     func withUpdatedMode(_ mode: Mode) -> PreviewSenderSendingState {
-        .init(mode: mode, isCollage: isCollage, isSpoiler: isSpoiler, sort: sort, payAmount: payAmount, spoilerOverrides: spoilerOverrides)
+        .init(mode: mode, isCollage: isCollage, isSpoiler: isSpoiler, sort: sort, payAmount: payAmount, spoilerOverrides: spoilerOverrides, largePhotos: largePhotos)
     }
 
     func withUpdatedIsCollage(_ isCollage: Bool) -> PreviewSenderSendingState {
-        .init(mode: mode, isCollage: isCollage, isSpoiler: isSpoiler, sort: sort, payAmount: payAmount, spoilerOverrides: spoilerOverrides)
+        .init(mode: mode, isCollage: isCollage, isSpoiler: isSpoiler, sort: sort, payAmount: payAmount, spoilerOverrides: spoilerOverrides, largePhotos: largePhotos)
     }
 
     func withUpdatedIsSpoiler(_ isSpoiler: Bool) -> PreviewSenderSendingState {
-        .init(mode: mode, isCollage: isCollage, isSpoiler: isSpoiler, sort: sort, payAmount: payAmount)
+        .init(mode: mode, isCollage: isCollage, isSpoiler: isSpoiler, sort: sort, payAmount: payAmount, largePhotos: largePhotos)
     }
 
     func withUpdatedSort(_ sort: Sort) -> PreviewSenderSendingState {
-        .init(mode: mode, isCollage: isCollage, isSpoiler: isSpoiler, sort: sort, payAmount: payAmount, spoilerOverrides: spoilerOverrides)
+        .init(mode: mode, isCollage: isCollage, isSpoiler: isSpoiler, sort: sort, payAmount: payAmount, spoilerOverrides: spoilerOverrides, largePhotos: largePhotos)
+    }
+
+    func withToggledLargePhotos() -> PreviewSenderSendingState {
+        var updated = self
+        updated.largePhotos.toggle()
+        return updated
     }
 
     func withUpdatedPayAmount(_ payAmount: Int64?) -> PreviewSenderSendingState {
-        .init(mode: mode, isCollage: isCollage, isSpoiler: isSpoiler, sort: sort, payAmount: payAmount, spoilerOverrides: spoilerOverrides)
+        .init(mode: mode, isCollage: isCollage, isSpoiler: isSpoiler, sort: sort, payAmount: payAmount, spoilerOverrides: spoilerOverrides, largePhotos: largePhotos)
     }
 }
 
@@ -282,7 +290,7 @@ private final class PreviewSenderPreparedMedia: Comparable, Identifiable {
         guard orientation >= 1 && orientation <= 8 else {
             return nil
         }
-        let dimension = FastSettings.photoDimension
+        let dimension = FastSettings.photoDimension(largePhotos: container.largePhotos)
         var size = orientation >= 5 ? CGSize(width: pixelHeight, height: pixelWidth) : CGSize(width: pixelWidth, height: pixelHeight)
         let longest = max(size.width, size.height)
         if longest > dimension {
@@ -1611,7 +1619,7 @@ private final class PreviewSenderSession: NSObject {
             var containers = urls.compactMap { url -> MediaSenderContainer? in
                 switch state.mode {
                 case .media:
-                    return MediaSenderContainer(path: url.path, isFile: false)
+                    return MediaSenderContainer(path: url.path, isFile: false, largePhotos: state.largePhotos)
                 case .file:
                     return MediaSenderContainer(path: url.path, isFile: true)
                 case .archive:
@@ -1706,7 +1714,9 @@ private final class PreviewSenderSession: NSObject {
             }
         }))
 
+        let selectedLargePhotos = sendingState.largePhotos
         sendingState = state
+        sendingState.largePhotos = selectedLargePhotos
         let isPreparing = senderOptionsPending || medias.contains(where: isPreviewPlaceholder)
         if !isPreparing {
             flushPendingRenderSend()
@@ -2112,10 +2122,13 @@ private final class PreviewSenderSession: NSObject {
         }
     }
 
+    private func isUpdatingPhotoQuality(_ preview: PreviewSenderMediaState) -> Bool {
+        preview.currentState.largePhotos != sendingState.largePhotos
+    }
+
     private func flushPendingRenderSend() {
-        let medias = stateValue.with { $0.medias }
-        let mediaUrls = stateValue.with { $0.urls }
-        guard !isRenderingEdit, let pending = pendingRenderSend, mediaUrls == _urls, !medias.contains(where: isPreviewPlaceholder) else { return }
+        let preview = stateValue.with { $0 }
+        guard !isRenderingEdit, let pending = pendingRenderSend, preview.urls == _urls, !isUpdatingPhotoQuality(preview), !preview.medias.contains(where: isPreviewPlaceholder) else { return }
         pendingRenderSend = nil
         publishStateIfReady()
         pending()
@@ -2194,7 +2207,7 @@ private final class PreviewSenderSession: NSObject {
     }
 
     func toggleLargePhotos() {
-        FastSettings.sendLargePhotos(!FastSettings.sendLargePhotos)
+        updateInteractiveState { $0.withToggledLargePhotos() }
         publishStateIfReady()
     }
 
@@ -2678,7 +2691,8 @@ private final class PreviewSenderSession: NSObject {
             call.send(event, [.string("sourceInvalid"), .string("")])
             return
         }
-        if appFile == nil, isRenderingEdit || stateValue.with({ $0.urls }) != _urls {
+        let preview = stateValue.with { $0 }
+        if appFile == nil, isRenderingEdit || preview.urls != _urls || isUpdatingPhotoQuality(preview) {
             pendingRenderSend = {
                 call.send(event, [.string("resend"), .string("")])
             }
@@ -2753,7 +2767,7 @@ private final class PreviewSenderSession: NSObject {
         let preview = stateValue.with { $0 }
         let state = preview.currentState
         let medias = preview.medias
-        if medias.contains(where: isPreviewPlaceholder) {
+        if isUpdatingPhotoQuality(preview) || medias.contains(where: isPreviewPlaceholder) {
             analyticsMediaJourney?.submissionBlocked(.preparation)
             call.send(event, [.string("sourceInvalid"), .string("")])
             return
@@ -3377,7 +3391,7 @@ private final class PreviewSenderSession: NSObject {
             "canMakePaid": .bool(canMakePaid),
             "isSingleVideo": .bool(isSingleVideo),
             "hasVideoCover": .bool(hasVideoCover),
-            "sendLargePhotos": .bool(FastSettings.sendLargePhotos),
+            "sendLargePhotos": .bool(sendingState.largePhotos),
             "isPreparing": .bool(isPreparing),
             "isRenderingEdit": .bool(isRenderingEdit),
             "canCancelRender": .bool(renderCancelAction != nil),

@@ -319,6 +319,10 @@ private final class WebGameSession: NSObject, WKNavigationDelegate, BrowserPage 
             if navigationAction.targetFrame?.isMainFrame != false, let window = self.window {
                 showModalText(for: window, text: L.lockdown.blockedMiniApps)
             }
+        } else if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url,
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != URL(string: gameUrl)?.host {
+            decisionHandler(.cancel)
+            AppActions.perform(.browserOpenLink, context, (url.absoluteString, self.window, false, {}))
         } else if LockdownMode.effectiveRule(for: .links, scope: .extended) != .allow, navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
             guard let window = self.window else {
                 decisionHandler(.cancel)

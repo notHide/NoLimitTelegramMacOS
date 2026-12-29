@@ -35,12 +35,6 @@ on scrollEnd() {
 
 on rightButton() {
     if coordinate != nil {
-        ui.confirm("openMaps", nil, l10n("LocationPreview.OpenInMaps"), l10n("InAppLinks.Confirm.OpenExternal.OK"), false)
-    }
-}
-
-on openMaps() {
-    if coordinate != nil {
         navigate.link("https://maps.google.com/maps?q=\(fixed(coordinate.latitude, 6)),\(fixed(coordinate.longitude, 6))")
     }
 }

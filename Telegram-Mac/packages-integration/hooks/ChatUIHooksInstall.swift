@@ -723,10 +723,18 @@ private func makeChatNavigationHooks() -> ChatNavigationHooks {
         return data
     }
     hooks.openBrowserTab = { context, tab in
-        BrowserStateContext.get(context).open(tab: browserTabData(tab))
+        if case let .instantView(url, webPage, anchor) = tab {
+            openInstantViewLink(context: context, url: url, webPage: webPage, anchor: anchor)
+        } else {
+            BrowserStateContext.get(context).open(tab: browserTabData(tab))
+        }
     }
     hooks.openBrowserTabWithContext = { context, tab, analyticsContext in
-        BrowserStateContext.get(context).open(tab: browserTabData(tab), analyticsContext: analyticsContext)
+        if case let .instantView(url, webPage, anchor) = tab {
+            openInstantViewLink(context: context, url: url, webPage: webPage, anchor: anchor, analyticsContext: analyticsContext)
+        } else {
+            BrowserStateContext.get(context).open(tab: browserTabData(tab), analyticsContext: analyticsContext)
+        }
     }
     hooks.installAttachMenuBot = { context, peer, completion in
         installAttachMenuBot(context: context, peer: peer, completion: completion)

@@ -657,18 +657,14 @@ func settingsSearchableItems<Context: AccountContextProtocol>(context: Context, 
                             }
                         })
                     case .thrid:
-                        let _ = (cachedFaqInstantPage(context: context) |> deliverOnMainQueue).start(next: { resolvedUrl in
-                            SettingsHooks.shared.executeInAppLink(resolvedUrl)
-                        })
+                        openFaq(context: context)
                     }
                 })
             })
             allItems.append(support)
             
             let faq = SettingsSearchableItem<Context>(id: .faq(0), title: L.accountSettings.faq, alternate: synonyms(L.settingsSearch.synonymsFAQ), icon: .faq, breadcrumbs: [], present: { context, navigationController, present in
-                let _ = (cachedFaqInstantPage(context: context) |> deliverOnMainQueue).start(next: { resolvedUrl in
-                    SettingsHooks.shared.executeInAppLink(resolvedUrl)
-                })
+                openFaq(context: context)
             })
             allItems.append(faq)
             

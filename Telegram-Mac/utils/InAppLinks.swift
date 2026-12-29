@@ -1114,6 +1114,29 @@ private func resolveLinkPeerSignal(username: String, context: AccountContext) ->
     }
 }
 
+private func openExternalURL(_ url: URL, afterComplete: @escaping (Bool) -> Void) {
+    let workspace = NSWorkspace.shared
+    guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+        afterComplete(workspace.open(url))
+        return
+    }
+    guard let probe = URL(string: "\(scheme)://example.invalid/"), let browser = workspace.urlForApplication(toOpen: probe) else {
+        afterComplete(false)
+        return
+    }
+    if #available(macOS 10.15, *) {
+        workspace.open([url], withApplicationAt: browser, configuration: NSWorkspace.OpenConfiguration()) { app, error in
+            let opened = app != nil && error == nil
+            DispatchQueue.main.async {
+                afterComplete(opened)
+            }
+        }
+    } else {
+        let app = try? workspace.open([url], withApplicationAt: browser, options: [], configuration: [:])
+        afterComplete(app != nil)
+    }
+}
+
 private func executeConfirmedLink(_ inapp: inAppLink, window: Window?, isExternal: Bool, afterComplete: @escaping (Bool) -> Void, analyticsContext: AnalyticsContext?) {
     let analyticsContext: AnalyticsContext? = analyticsLinkContext(inapp, inherited: analyticsContext)
     let presentation = analyticsContext?.beginPresentation()
@@ -1158,9 +1181,12 @@ private func executeConfirmedLink(_ inapp: inAppLink, window: Window?, isExterna
                 idnWarning = nil
             }
         }
+        if target.isWebPage {
+            needConfirm = false
+        }
 
         if !lockdown, let withToken = appDelegate?.tryApplyAutologinToken(url.absoluteString), let url = URL(string: withToken) {
-            afterComplete(NSWorkspace.shared.open(url))
+            openExternalURL(url, afterComplete: afterComplete)
             return
         }
 
@@ -1173,7 +1199,7 @@ private func executeConfirmedLink(_ inapp: inAppLink, window: Window?, isExterna
             let delivery = analyticsContext?.beginPresentation()
             defer { delivery?.end() }
 
-            afterComplete(NSWorkspace.shared.open(target.openURL))
+            openExternalURL(target.openURL, afterComplete: afterComplete)
         }
         if needConfirm {
             var information = L.inAppLinks.confirmOpenExternalNew(target.displayURL)

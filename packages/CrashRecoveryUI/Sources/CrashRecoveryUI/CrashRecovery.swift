@@ -345,7 +345,7 @@ private final class CrashRecoveryWindowController: NSObject, NSWindowDelegate {
     }
 
     private func openExternal(_ url: URL, completion: @escaping () -> Void = {}) {
-        confirmLockdownCategory(for: window, category: .links, scope: .extended, title: L.inApp.linksOpenLinkTitle, information: url.absoluteString, action: L.inApp.linksOpenLink, blockedInformation: L.lockdown.blockedLinks, useLoomCaption: true) { confirmed in
+        confirmLockdownExternalLink(for: window, url: url, title: L.inApp.linksOpenLinkTitle, information: url.absoluteString, action: L.inApp.linksOpenLink, blockedInformation: L.lockdown.blockedLinks) { confirmed in
             if confirmed {
                 NSWorkspace.shared.open(url)
                 completion()

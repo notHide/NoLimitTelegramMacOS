@@ -39,14 +39,9 @@ enum L {
         static var premiumAlert: String { Localization.translate(key: "EmojiPack.PremiumAlert", hash: 0x112be67b99a3080d) }
     }
 
-    enum inAppLinks {
-        static var confirmOpenExternalOK: String { Localization.translate(key: "InAppLinks.Confirm.OpenExternal.OK", hash: 0xbd07a9a13acda299) }
-    }
-
     enum locationPreview {
         static func distanceAway(_ p1: String) -> String { Localization.translate(key: "LocationPreview.DistanceAway", hash: 0xbdbff2b095e5efdd, [p1]) }
         static var location: String { Localization.translate(key: "LocationPreview.Location", hash: 0x3969a5e4bce95cbd) }
-        static var openInMaps: String { Localization.translate(key: "LocationPreview.OpenInMaps", hash: 0xda661f66acb2d0f1) }
     }
 
     enum login {

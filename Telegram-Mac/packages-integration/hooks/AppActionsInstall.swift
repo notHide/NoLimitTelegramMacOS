@@ -523,7 +523,7 @@ private func installFeatureNavigationAppActions() {
     }
     PaymentsCheckoutAppActions.install()
     AppActions.register(.featureOpenInstantView) { context, input in
-        BrowserStateContext.get(context).open(tab: .instantView(url: input.0, webPage: input.1, anchor: nil))
+        openInstantViewLink(context: context, url: input.0, webPage: input.1, anchor: nil)
     }
     AppActions.register(.featureMakeLocationPreviewController, LocationModalPreview(_:address:))
     AppActions.register(.featureShowFullExportModal) { context, _ in
@@ -1426,40 +1426,15 @@ private func installInstantPageAppActions() {
     }
     AppActions.register(.instantPageOpenUrl) { context, input in
         guard let context = context as? AccountContext else { return }
-        let (url, webpageId, progress, openPeer, setDisposable) = input
+        let (url, _, progress, openPeer, setDisposable) = input
         setDisposable(nil)
-        progress(0.07)
         let result = inApp(for: url.nsstring, context: context, openInfo: { peerId, openChat, messageId, initialAction in
             openPeer(peerId, openChat, messageId, initialAction)
         }, applyProxy: { proxy in
             applyExternalProxy(proxy, accountManager: context.sharedContext.accountManager)
-        })
-        switch result {
-        case let .external(externalUrl, _):
-            if let webpageId = webpageId, LockdownMode.effectiveRule(for: .links) == .allow {
-                var anchor: String?
-                if let anchorRange = externalUrl.range(of: "#") {
-                    anchor = String(externalUrl[anchorRange.upperBound...])
-                }
-                setDisposable((webpagePreviewWithProgress(account: context.account, urls: [externalUrl], webpageId: webpageId) |> deliverOnMainQueue).start(next: { result in
-                    switch result {
-                    case let .result(webpage):
-                        if let webpage = webpage {
-                            progress(1.0)
-                            BrowserStateContext.get(context).open(tab: .instantView(url: externalUrl, webPage: webpage.webpage, anchor: anchor))
-                        }
-                    case let .progress(value):
-                        progress(CGFloat(0.07 + value * (1.0 - 0.07)))
-                    }
-                }))
-            } else {
-                progress(1.0)
-                execute(inapp: result)
-            }
-        default:
-            progress(1.0)
-            execute(inapp: result)
-        }
+        }, confirm: true)
+        progress(1.0)
+        execute(inapp: result)
     }
     AppActions.register(.instantPageShowGallery) { context, input in
         guard let context = context as? AccountContext else { return }
@@ -1921,7 +1896,7 @@ private func installSettingsAppActions() {
         openWebBot(input.0, context: context, analyticsContext: input.1)
     }
     AppActions.register(.settingsOpenInstantView) { context, input in
-        BrowserStateContext.get(context).open(tab: .instantView(url: input.0, webPage: input.1, anchor: input.2))
+        openInstantViewLink(context: context, url: input.0, webPage: input.1, anchor: input.2)
     }
     AppActions.register(.settingsCachedInstantPage) { context, url in
         cachedInstantPage(postbox: context.account.postbox, url: url) |> map { cached in

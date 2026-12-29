@@ -279,7 +279,7 @@ private final class WebsiteSession: NSObject, BrowserPage, WKNavigationDelegate,
                 webView.go(to: item)
             }
         case "address":
-            guard let address = target.asString, let url = URL(string: BrowserHooks.shared.explicitUrl(address)) else { return }
+            guard let address = target.asString, let url = URL(string: BrowserHooks.shared.explicitUrl(address)), !openInSystemBrowser(url) else { return }
             confirmLockdownCategory(for: window ?? context.window, category: .links, scope: .extended, title: L.inApp.linksOpenLinkTitle, information: url.absoluteString, action: L.inApp.linksOpenLink, blockedInformation: L.lockdown.blockedLinks, useLoomCaption: true) { [weak self] confirmed in
                 if confirmed { self?.webView.load(URLRequest(url: url)) }
             }
@@ -289,6 +289,11 @@ private final class WebsiteSession: NSObject, BrowserPage, WKNavigationDelegate,
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if navigationAction.navigationType == .linkActivated, navigationAction.targetFrame != nil,
+           let url = navigationAction.request.url, openInSystemBrowser(url) {
+            decisionHandler(.cancel)
+            return
+        }
         guard LockdownMode.effectiveRule(for: .links, scope: .baseline) != .allow,
               navigationAction.navigationType == .linkActivated, navigationAction.targetFrame != nil,
               let url = navigationAction.request.url else {
@@ -309,6 +314,13 @@ private final class WebsiteSession: NSObject, BrowserPage, WKNavigationDelegate,
             send("popup", [.string(url.absoluteString)])
         }
         return nil
+    }
+
+    private func openInSystemBrowser(_ url: URL) -> Bool {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              case .external = AppActions.perform(.browserClassifyLink, context, url.absoluteString) ?? .other else { return false }
+        AppActions.perform(.browserOpenLink, context, (url.absoluteString, window, false, {}))
+        return true
     }
 
     func openPopup(_ url: String) {

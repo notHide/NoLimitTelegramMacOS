@@ -22,11 +22,5 @@ func localizedFaqUrl() -> String {
 }
 
 public func openFaq(context: any AccountContextProtocol) {
-    _ = showModalProgress(signal: cachedFaqInstantPage(context: context) |> take(1) |> deliverOnMainQueue, for: context.window).start(next: { resolvedUrl in
-        if case let .instantView(link, webPage, anchor) = resolvedUrl.settingsSearchInAppLink {
-            AppActions.perform(.settingsOpenInstantView, context, (link, webPage, anchor))
-        } else {
-            SettingsHooks.shared.executeInAppLink(resolvedUrl)
-        }
-    })
+    LinkHooks.shared.openExternalLink(localizedFaqUrl(), false)
 }

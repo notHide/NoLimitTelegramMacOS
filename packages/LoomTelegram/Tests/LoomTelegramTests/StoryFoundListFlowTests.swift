@@ -108,7 +108,7 @@ final class StoryFoundListFlowTests: XCTestCase {
         XCTAssertEqual(runtime.value(of: "share"), .record(["image": .string("icon.storySearchShare"), "label": .string("VoiceOver.Common.Share"), "hidden": .bool(true)]))
     }
 
-    func testVenueConfirmsBeforeOpeningMapsAndRendersRetryThenEmpty() throws {
+    func testVenueOpensMapsWithoutConfirmationAndRendersRetryThenEmpty() throws {
         let coordinate: Value = .record(["latitude": .double(37.7749), "longitude": .double(-122.4194)])
         let fixture = try Fixture(coordinate: coordinate)
         let runtime = fixture.runtime
@@ -122,11 +122,8 @@ final class StoryFoundListFlowTests: XCTestCase {
         XCTAssertTrue(runtime.handle("rightButton"))
         XCTAssertEqual(fixture.recorder.calls, [
             [.string("loadMore")], [.string("loadMore")],
-            [.string("confirm"), .string("openMaps"), .null, .string("LocationPreview.OpenInMaps"), .string("InAppLinks.Confirm.OpenExternal.OK"), .bool(false)],
+            [.string("link"), .string("https://maps.google.com/maps?q=37.774900,-122.419400")],
         ])
-        try XCTUnwrap(fixture.recorder.confirmation).send("openMaps", [])
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertEqual(fixture.recorder.calls.last, [.string("link"), .string("https://maps.google.com/maps?q=37.774900,-122.419400")])
         let final = fixture.page()
         XCTAssertEqual(fixture.element("status")?.style.text, "Stories.FoundList.NotFound")
         XCTAssertNil(fixture.element("loadMore"))

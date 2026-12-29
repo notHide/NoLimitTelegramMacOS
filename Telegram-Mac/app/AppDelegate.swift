@@ -1970,7 +1970,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
                         contents.openGameLink(gameLink)
                         contents.openExternalLink = { link in
                             guard let url = URL(string: link), url.scheme == "https" else { return }
-                            confirmLockdownCategory(for: context.window, category: .links, scope: .extended, title: L.inApp.linksOpenLinkTitle, information: link, action: L.inApp.linksOpenLink, blockedInformation: L.lockdown.blockedLinks) { confirmed in
+                            confirmLockdownExternalLink(for: context.window, url: url, title: L.inApp.linksOpenLinkTitle, information: link, action: L.inApp.linksOpenLink, blockedInformation: L.lockdown.blockedLinks) { confirmed in
                                 if confirmed { NSWorkspace.shared.open(url) }
                             }
                         }

@@ -77,6 +77,12 @@ final class InstantPageWebEmbed: NSObject, WKNavigationDelegate {
             decisionHandler(.cancel)
             return
         }
+        if navigationAction.navigationType == .linkActivated,
+           let url = navigationAction.request.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            decisionHandler(.cancel)
+            LinkHooks.shared.openExternalLink(url.absoluteString, false)
+            return
+        }
         guard LockdownMode.effectiveRule(for: .links, scope: .extended) != .allow, navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url else {
             decisionHandler(.allow)
             return

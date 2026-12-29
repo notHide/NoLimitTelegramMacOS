@@ -1,3 +1,4 @@
+import AppAnalytics
 import ChatHistoryModel
 import ChatUI
 import Cocoa
@@ -311,6 +312,20 @@ private final class AppBrowserSharePreviewHost: View, HostedRowOwner, HTMLTwidge
     func twidgetVisibleRows(_ inset: CGFloat) -> NSRange { rowOwnerVisibleRows() }
     func twidgetItem(at index: Int) -> HostedRowItem { item! }
     func twidgetRect(of item: HostedRowItem) -> NSRect { rowOwnerRect(of: item) }
+}
+
+func openInstantViewLink(context: any AccountContextProtocol, url: String, webPage: TelegramMediaWebpage, anchor: String?, analyticsContext: AnalyticsContext? = nil) {
+    let address = url.lowercased()
+    if address.hasPrefix("http://") || address.hasPrefix("https://"),
+       case .external = inApp(for: url as NSString, context: context as? AccountContext, openInfo: { _, _, _, _ in }) {
+        var link = url
+        if let anchor, !anchor.isEmpty, !url.contains("#") {
+            link += "#" + anchor
+        }
+        execute(inapp: .external(link: link, false), analyticsContext: analyticsContext)
+    } else {
+        BrowserStateContext.get(context).open(tab: .instantView(url: url, webPage: webPage, anchor: anchor), analyticsContext: analyticsContext)
+    }
 }
 
 func installBrowserUIHooks() {

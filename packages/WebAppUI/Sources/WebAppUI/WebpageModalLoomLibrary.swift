@@ -1389,20 +1389,7 @@ private final class WebpageModalSession: NSObject, WKNavigationDelegate, WKUIDel
         case "web_app_open_link":
             if clickCount > 0 {
                 if let eventData = (body["eventData"] as? String)?.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: eventData, options: []) as? [String: Any], let url = json["url"] as? String {
-                    let tryInstantView = json["try_instant_view"] as? Bool ?? false
-                    if tryInstantView && LockdownMode.effectiveRule(for: .links) == .allow {
-                        let signal = showModalProgress(signal: AppActions.perform(.browserResolveInstantView, context, url) ?? .single(nil), for: window)
-                        let _ = signal.start(next: { [weak self] webPage in
-                            guard let strongSelf = self else { return }
-                            if let webPage = webPage {
-                                strongSelf.browser?.open(.instantView(url: url, webPage: webPage, anchor: nil))
-                            } else {
-                                AppActions.perform(.browserOpenLink, context, (url, strongSelf.window, false, {}))
-                            }
-                        })
-                    } else {
-                        AppActions.perform(.browserOpenLink, context, (url, self.window, false, {}))
-                    }
+                    AppActions.perform(.browserOpenLink, context, (url, self.window, false, {}))
                 }
             }
             clickCount = 0

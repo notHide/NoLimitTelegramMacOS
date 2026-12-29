@@ -37,6 +37,11 @@ public struct ExternalLinkTarget {
         self.unescapedHost = unescapedURL?.host
     }
 
+    public var isWebPage: Bool {
+        let scheme = url.scheme?.lowercased()
+        return scheme == "http" || scheme == "https"
+    }
+
     public var idnASCIIHost: String? {
         guard let host = url.host,
               let asciiHost = (host as NSString).addingPercentEncoding(withAllowedCharacters: .urlHostAllowed)
@@ -55,6 +60,7 @@ public struct ExternalLinkTarget {
     }
 
     public var openURL: URL {
+        guard !isWebPage else { return url }
         let path = url.absoluteString
         let appStoreDomain = "itunes.apple.com"
         if path.contains(appStoreDomain) {

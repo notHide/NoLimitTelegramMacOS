@@ -433,7 +433,7 @@ let telegramLoomLibraries: LoomLibraries = {
     }
     libraries.implementAction("navigate.link") { args, call in
         guard let window = window(call), let url = URL(string: args[0].text), loomOpenableLinkSchemes.contains(url.scheme?.lowercased() ?? "") else { return }
-        confirmLockdownCategory(for: window, category: .links, scope: .extended, title: L.inApp.linksOpenLinkTitle, information: args[0].text, action: L.inApp.linksOpenLink, blockedInformation: L.lockdown.blockedLinks, useLoomCaption: true) { confirmed in
+        confirmLockdownExternalLink(for: window, url: url, title: L.inApp.linksOpenLinkTitle, information: args[0].text, action: L.inApp.linksOpenLink, blockedInformation: L.lockdown.blockedLinks) { confirmed in
             if confirmed { NSWorkspace.shared.open(url) }
         }
     }

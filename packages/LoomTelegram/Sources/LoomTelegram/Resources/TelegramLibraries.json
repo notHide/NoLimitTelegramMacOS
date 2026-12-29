@@ -930,7 +930,7 @@
       {"name": "toggleAttachmentSpoiler","parameters": ["id"],"kind": "action","access": "app","summary": "Hides or shows one attachment, by the id from attachmentAt, behind a spoiler, keeping the choice through edits and reordering, and records the analytics step."},
       {"name": "toggleSort","kind": "action","access": "app","summary": "Toggles whether the caption appears above (\"up\") or below (\"down\") the media."},
       {"name": "togglePaid","kind": "action","access": "app","summary": "Opens the paid media price modal when unpaid, or clears the current Stars price and records the analytics step."},
-      {"name": "toggleLargePhotos","kind": "action","access": "app","summary": "Toggles FastSettings.sendLargePhotos between high and standard photo compression quality and updates previewSender.state."},
+      {"name": "toggleLargePhotos","kind": "action","access": "app","summary": "Toggles this preview between large and standard photos without changing the saved setting, prepares the media again and updates previewSender.state."},
       {"name": "editVideoCover","kind": "action","access": "app","summary": "Opens the image picker and crop editor to upload or replace the custom video cover for a single video attachment."},
       {"name": "removeVideoCover","kind": "action","access": "app","summary": "Removes the custom video cover from the single video attachment and records the analytics step."},
       {"name": "openPrimaryEditor","kind": "action","access": "app","summary": "Opens the photo or video editor for the first attachment when it is editable."},

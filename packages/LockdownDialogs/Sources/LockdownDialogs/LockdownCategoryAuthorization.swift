@@ -12,6 +12,14 @@ public func confirmLockdownCategory(for window: Window, category: LockdownMode.C
     }, completion: completion)
 }
 
+public func confirmLockdownExternalLink(for window: Window, url: URL, title: String, information: String, action: String, blockedInformation: String, completion: @escaping (Bool) -> Void) {
+    if ["http", "https"].contains(url.scheme?.lowercased() ?? ""), LockdownMode.effectiveRule(for: .links, scope: .extended) != .never {
+        completion(true)
+        return
+    }
+    confirmLockdownCategory(for: window, category: .links, scope: .extended, title: title, information: information, action: action, blockedInformation: blockedInformation, completion: completion)
+}
+
 public func confirmLockdownDestructiveAction(for window: Window, scope: LockdownMode.Scope = .extended, title: String, information: String, action: String, useLoomCaption: Bool = true, completion: @escaping (Bool) -> Void) {
     confirmLockdownCategory(for: window, category: .destructiveActions, scope: scope, title: title, information: information, action: action, blockedInformation: L.lockdown.blockedDestructiveActions, useLoomCaption: useLoomCaption, completion: completion)
 }

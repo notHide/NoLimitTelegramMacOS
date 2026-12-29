@@ -91,7 +91,7 @@ public class FastSettings {
     private static let kUseNativeGraphicContext = "kUseNativeGraphicContext"
 
     
-    private static let kPhotoSize = "kPhotoSize"
+    private static let kPhotoSize = "kPhotoSizeLargeByDefault"
 
     
     private static let kStoryMuted = "kStoryMuted"
@@ -171,16 +171,12 @@ public class FastSettings {
     }
 
     
-    public static var photoDimension: CGFloat {
-        if let largePhotos = UserDefaults.standard.value(forKey: kPhotoSize) as? Bool {
-            return largePhotos ? 2560 : 1280
-        } else {
-            return 1280
-        }
+    public static func photoDimension(largePhotos: Bool?) -> CGFloat {
+        return largePhotos ?? sendLargePhotos ? 2560 : 1280
     }
     
     public static var sendLargePhotos: Bool {
-        return UserDefaults.standard.bool(forKey: kPhotoSize)
+        return UserDefaults.standard.value(forKey: kPhotoSize) as? Bool ?? true
     }
     
     public static func sendLargePhotos(_ value: Bool) {

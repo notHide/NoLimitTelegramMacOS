@@ -136,7 +136,7 @@ class ShareObject {
                 if wantsImage {
                     let options = NSMutableDictionary()
                     options.setValue(true as NSNumber, forKey: kCGImageSourceCreateThumbnailWithTransform as String)
-                    options.setValue(1280 as NSNumber, forKey: kCGImageSourceThumbnailMaxPixelSize as String)
+                    options.setValue(2560 as NSNumber, forKey: kCGImageSourceThumbnailMaxPixelSize as String)
                     options.setValue(true as NSNumber, forKey: kCGImageSourceCreateThumbnailFromImageAlways as String)
                     if let imageSource = remoteImageSourceCreateWithData(data as CFData, nil),
                        let image = remoteImageSourceCreateThumbnailAtIndex(imageSource, 0, options),
