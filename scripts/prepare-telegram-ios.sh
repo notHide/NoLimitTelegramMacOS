@@ -4,7 +4,6 @@ set -eu
 scripts_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
 ios="$scripts_dir/../submodules/telegram-ios"
 patch="$scripts_dir/telegram-ios-macos.patch"
-hidegram_patch="$scripts_dir/hidegram-telegram-ios.patch"
 engine="$ios/third-party/mtproto-engine"
 engine_revision=f2807beb89bc0d33dd4613a1d6297fa1096f7362
 
@@ -16,9 +15,6 @@ fi
 case "$#:${1-}" in
     0:) ;;
     1:--reverse)
-        if [ -f "$hidegram_patch" ] && git -C "$ios" apply --reverse --check "$hidegram_patch" 2>/dev/null; then
-            git -C "$ios" apply --reverse --whitespace=nowarn "$hidegram_patch"
-        fi
         if ! git -C "$ios" apply --check "$patch" 2>/dev/null; then
             git -C "$ios" apply --reverse --whitespace=nowarn "$patch"
         fi
@@ -32,10 +28,6 @@ esac
 
 if ! git -C "$ios" apply --reverse --check "$patch" 2>/dev/null; then
     git -C "$ios" apply --whitespace=nowarn "$patch"
-fi
-
-if [ -f "$hidegram_patch" ] && ! git -C "$ios" apply --reverse --check "$hidegram_patch" 2>/dev/null; then
-    git -C "$ios" apply --whitespace=nowarn "$hidegram_patch"
 fi
 
 if [ "$(git -C "$engine" rev-parse HEAD)" != "$engine_revision" ]; then
