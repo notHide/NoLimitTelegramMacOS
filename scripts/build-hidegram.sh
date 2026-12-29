@@ -52,10 +52,11 @@ xcodebuild \
     build
 
 SRC="$DERIVED_DATA/Build/Products/Release/Telegram.app"
-DST="/Applications/Hidegram.app"
+DST="${HIDEGRAM_APP_PATH:-/Applications/Hidegram.app}"
 
-pkill -f "/Applications/Hidegram.app" 2>/dev/null || true
+pkill -f "$DST/Contents/" 2>/dev/null || true
 sleep 1
+mkdir -p "$(dirname "$DST")"
 rm -rf "$DST"
 ditto "$SRC" "$DST"
 
