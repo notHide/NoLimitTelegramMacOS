@@ -16,7 +16,7 @@ Guidance for coding agents in this repository. Every agent loads this file, so i
 - **Strings:** `Telegram-Mac/en.lproj/Localizable.strings` is UTF-16, so never append UTF-8 to it. After adding a key or changing the keys a target uses, run `python3 -B tools/l10n gen` and commit the generated `Strings+<Target>.swift`. CI fails on stale output.
 - **Performance and memory:** one Core Animation commit per frame, no CPU drawing in a commit, native images decoded off the main thread, Release lab numbers before any speed claim. Normal use stays under about 100 MB footprint ([START_HERE §8](docs/START_HERE.md#8-performance-rules)).
 - **Build light:** run package tests and labs first, and at most one Debug app build at a time. Command-line `xcodebuild` needs `-skipPackagePluginValidation`. Never run the app on the owner's profile: always set `TG_ISOLATED_PROFILE=<name>`.
-- **Commits:** author `tmacos` with an empty email, Dubai time (`TZ=Asia/Dubai git -c user.name=tmacos -c user.email= commit`). No `Co-Authored-By` or "Generated with" lines. Stage explicit paths. Never commit `.loomb` files, symlinks in place of submodule gitlinks, or pin moves you didn't intend ([START_HERE §9](docs/START_HERE.md#9-common-bugs-and-how-to-avoid-them)).
+- **Commits:** author `notHide`, the identity in this checkout's Git config, never `tmacos` or `hidezhao` (`git var GIT_AUTHOR_IDENT` must start with `notHide <`; if it doesn't, ask the user), Dubai time (`TZ=Asia/Dubai git commit`). No `Co-Authored-By` or "Generated with" lines. Stage explicit paths. Never commit `.loomb` files, symlinks in place of submodule gitlinks, or pin moves you didn't intend ([START_HERE §9](docs/START_HERE.md#9-common-bugs-and-how-to-avoid-them)).
 
 
 ## Where to look
@@ -26,6 +26,7 @@ Read [docs/START_HERE.md](docs/START_HERE.md) before your first task. Loom work 
 |---|---|
 | **Start here for any question** | `tools/tgdocs/tgdocs search "<words>"` (every doc, module card and recipe), `how "<task>"` (recipes), `module <Name>` (any package: purpose, deps, screens, hooks, tests), `where "<text, key, screen id, lib.fn, Type>"` (the code behind it); offline, cached, `--json` |
 | Port a feature, screen, animation or logic from telegram-ios | `tgdocs ios "<feature, iOS key or type>"` (iOS files, strings mapped to ours, macOS counterparts), [PORTING_FROM_IOS.md](docs/PORTING_FROM_IOS.md) |
+| Sync Hidegram iOS fork changes to macOS, move the `submodules/telegram-ios` pin, merge upstream telegram-macos | [SYNCING_IOS_FORK.md](docs/SYNCING_IOS_FORK.md) |
 | Check a change before committing | `tools/tgcheck --changed` (typecheck touched targets and the app in seconds; `--flavour release` for `#if !DEBUG`/`APP_STORE` code), `tools/tgprecommit` (pre-commit checks and the tests to run); tgdocs as MCP tools via `.mcp.json` ([HOW_TO](docs/HOW_TO.md#check-a-change-before-committing)) |
 | Loom language and engine docs only | `loom docs search "<english words>"`; `loom docs <id>` prints one section (8 KB pages) |
 | Find the code behind something on the display (a string, a screenshot) | [START_HERE §3](docs/START_HERE.md#3-finding-the-screen-behind-something-on-the-display) |
